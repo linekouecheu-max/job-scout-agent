@@ -1,0 +1,112 @@
+"""Tests for report validation, the ledger and rendering (no API calls)."""
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from job_scout import render
+from job_scout.agent import Scout, _key
+from job_scout.ats import PostingCheck
+from job_scout.config import load_profile
+from job_scout.ledger import Ledger
+from job_scout.prompts import build_kickoff, build_system_prompt
+from job_scout.schema import AlsoSeen, Pick, Report, RunSummary
+
+PROFILE = Path(__file__).parent.parent / "profiles" / "example.yaml"
+TODAY = date(2026, 11, 25)
+
+
+def pick(**kw):
+    base = dict(
+        title="Staff Software Engineer, Payments", company="Acme", score=88, verdict="Apply",
+        title_type="staff", mission="Acme moves money.", problem_space="Own the ledger.",
+        location_model="Remote-US", base_range="$230K–$280K", posted="2026-11-20",
+        why_fits="Payments APIs.", gaps="none significant", ats_url="https://jobs.lever.co/acme/1",
+        verification="ats_api", linkedin_company_slug="acme",
+    )
+    base.update(kw)
+    return Pick(**base)
+
+
+SUMMARY = RunSummary(roles_screened=20, roles_passed_hard_filters=2, senior_titled_passed=0,
+                     sources_searched=["Greenhouse"], sources_unreadable=[],
+                     aggregator_only_dropped=1, repeats_dropped=0)
+
+
+@pytest.fixture
+def scout(tmp_path):
+    s = Scout(load_profile(PROFILE), Ledger(tmp_path / "seen.json"), today=TODAY, client=object())
+    s.verified[_key("https://jobs.lever.co/acme/1")] = PostingCheck(
+        "https://jobs.lever.co/acme/1", "lever", "open", base_max=280_000,
+        within_freshness_window=True, passes_pay_floor=True)
+    return s
+
+
+def test_valid_report_passes(scout):
+    assert scout.validate(Report(picks=[pick()], summary=SUMMARY)) == []
+
+
+def test_unverified_url_is_rejected(scout):
+    problems = scout.validate(Report(picks=[pick(ats_url="https://jobs.lever.co/acme/2")], summary=SUMMARY))
+    assert "not verified open" in problems[0]
+
+
+def test_stale_and_underpaid_rejected(scout):
+    scout.verified[_key("https://jobs.lever.co/acme/3")] = PostingCheck(
+        "https://jobs.lever.co/acme/3", "lever", "open", base_max=190_000, first_published="2026-10-01",
+        within_freshness_window=False, passes_pay_floor=False)
+    problems = scout.validate(Report(picks=[], also_seen=[AlsoSeen(
+        title="x", company="y", score=60, reason_lower="z", ats_url="https://jobs.lever.co/acme/3")],
+        summary=SUMMARY))
+    assert len(problems) == 2
+
+
+def test_repeat_rejected_and_dropped(scout):
+    scout.ledger.add("Acme, Inc.", "Staff Software Engineer - Payments", "old", TODAY, 80)
+    r = Report(picks=[pick()], summary=SUMMARY)
+    assert any("already sent" in p for p in scout.validate(r))
+    assert scout.drop_invalid(r).picks == []
+
+
+def test_senior_requires_watch_out_and_pay(scout):
+    scout.verified[_key("https://jobs.lever.co/acme/4")] = PostingCheck(
+        "https://jobs.lever.co/acme/4", "lever", "open", within_freshness_window=True)
+    problems = scout.validate(Report(picks=[pick(title_type="senior", ats_url="https://jobs.lever.co/acme/4")],
+                                     summary=SUMMARY))
+    assert any("posted base range" in p for p in problems)
+    assert any("watch_out" in p for p in problems)
+
+
+def test_order_enforced(scout):
+    r = Report(picks=[pick(score=70, verdict="Worth a shot"), pick(score=90)], summary=SUMMARY)
+    assert "score order" in scout.validate(r)[-1]
+
+
+def test_ledger_roundtrip(tmp_path):
+    led = Ledger(tmp_path / "seen.json")
+    led.add("Acme", "Sr. PM, Growth", "u", TODAY, 80)
+    led.save()
+    again = Ledger(tmp_path / "seen.json")
+    assert again.was_seen("ACME Inc", "Senior PM Growth", TODAY, 21)
+    assert not again.was_seen("Acme", "Senior PM Growth", date(2027, 1, 1), 21)
+
+
+def test_prompts_render():
+    p = load_profile(PROFILE)
+    system = build_system_prompt(p)
+    assert "$220,000" in system and "Greenhouse" in system and "Live-posting rule" in system
+    assert "Today is 2026-11-25" in build_kickoff(p, TODAY, [])
+
+
+def test_render_markdown_and_html():
+    p = load_profile(PROFILE)
+    r = Report(picks=[pick(), pick(title_type="senior", score=75, verdict="Worth a shot",
+                                   watch_out=None, linkedin_company_slug=None)], summary=SUMMARY)
+    md = render.to_markdown(r, p, TODAY)
+    assert "## #1. Staff Software Engineer, Payments — Acme · 88/100 · Apply" in md
+    assert "Senior title — one level below Staff target" in md
+    assert "linkedin.com/company/acme/people/" in md
+    assert "Screened 20 roles" in md
+    assert "<a href=" in render.to_html(r, p, TODAY)
+    assert render.subject(r, p, TODAY).endswith("(88) +1 more")

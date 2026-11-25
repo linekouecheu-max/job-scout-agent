@@ -1,0 +1,65 @@
+# Example profile. Copy it, fill it in with your own background and criteria, and keep
+# your copy PRIVATE (see README: "Keep your profile private"). Numeric fields under
+# `search` are enforced in code; the markdown under `policy` is the agent's judgment guide.
+
+report_title: Job Scout
+
+candidate:
+  name: Alex                       # first name is enough
+  home_base: Seattle, WA
+  school_keyword: null             # e.g. "Wharton" -> adds an alumni link per pick
+  background: |
+    10 years as a backend / platform engineer: payments APIs at a fintech, then
+    developer platform at a B2B SaaS company. Currently Senior, performing at Staff scope.
+  resume_evidence:
+    - "Led migration of card-processing service to an event-driven design (p99 latency -40%)"
+    - "Designed internal developer platform used by 300 engineers"
+    - "Mentored 6 engineers; tech lead for a 9-person team"
+  known_gaps:
+    - "No ML / LLM production experience"
+
+search:
+  pay_floor_usd: 220000            # top of posted base range must reach this
+  freshness_days: 21               # hard cut-off on original ATS publish date
+  preferred_freshness_days: 7
+  repeat_window_days: 21           # don't resend roles sent within this window
+  max_picks: 3
+  max_also_seen: 5
+  required_sources:
+    - name: Greenhouse
+      how: 'web_search with site:job-boards.greenhouse.io and site:boards.greenhouse.io'
+    - name: Ashby
+      how: 'web_search with site:jobs.ashbyhq.com'
+    - name: Lever
+      how: 'web_search with site:jobs.lever.co'
+    - name: LinkedIn Jobs
+      how: 'web_search with site:linkedin.com/jobs (use snippets for discovery)'
+  extra_sources:
+    - "Built In"
+    - "Wellfound"
+  query_guidance: |
+    Search "Staff Software Engineer" and "Senior Staff Software Engineer" paired with
+    (payments OR platform OR infrastructure), for (Seattle OR Bellevue OR remote).
+
+policy:
+  hard_filters: |
+    - **Level**: Staff Software Engineer or equivalent IC level (Senior Staff, Principal
+      where no Staff level exists). Exclude engineering managers.
+    - **Location**: Seattle area or Remote-US. Hybrid or remote only.
+    - **Base pay**: top of posted base range >= $220,000.
+    - **Industry**: software / tech companies.
+    - **Freshness**: posted in the last 21 days.
+  fit_ranking: |
+    Prefer payments, fintech and developer-platform work; B2B SaaS.
+  scoring: |
+    Score out of 100: Domain overlap 35, Scope and level 25, Must-haves met 20,
+    Business model 10, Practicals 10. Verdict: 85+ Apply; 70-84 Worth a shot;
+    below 70 Stretch.
+  watch_outs: |
+    Flag 4+ days on-site and roles where comp isn't posted.
+
+agent:
+  model: claude-sonnet-5-5
+  effort: medium
+  search_city: Seattle
+  search_region: Washington

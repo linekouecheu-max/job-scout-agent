@@ -1,0 +1,58 @@
+# Copy this file to .github/workflows/scout.yml in your PRIVATE data repo
+# (the repo that holds profile.yaml and seen.json). See README > "Deploy".
+name: Job scout
+
+on:
+  schedule:
+    # GitHub cron is UTC. 15:00 UTC = 7:00 PST (Nov-Mar) / 8:00 PDT (Mar-Nov), Mon-Fri.
+    # Switch to "0 14 * * 1-5" in summer if you want 7:00 PDT. Scheduled runs can start late.
+    - cron: "0 15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (no email/issue, ledger unchanged)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # commit seen.json and reports/
+  issues: write     # open the report issue in this repo
+
+concurrency: job-scout
+
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install job-scout-agent
+        # Pin to a release tag (e.g. @v0.1.0) once you're happy with a version.
+        run: pip install "job-scout-agent @ git+https://github.com/linekouecheu-max/job-scout-agent@main"
+
+      - name: Run scout
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SMTP_HOST: smtp.gmail.com
+          SMTP_PORT: "465"
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then FLAGS="--dry-run"; else FLAGS="--email --issue"; fi
+          job-scout run --profile profile.yaml --ledger seen.json --out reports $FLAGS
+
+      - name: Save ledger and run log
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A seen.json reports 2>/dev/null || true
+          git commit -m "Scout run $(date -u +%F)" || echo "Nothing to commit"
+          git push

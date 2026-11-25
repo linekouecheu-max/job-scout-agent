@@ -1,0 +1,371 @@
+"""Deterministic checks against public applicant-tracking-system (ATS) APIs.
+
+The agent discovers roles with web search, but whether a posting is *live*, when it
+was *first published*, and what *base pay* it lists are facts we can read straight
+from Greenhouse, Ashby and Lever's public job-board APIs. Doing that in code means the
+live-posting rule, the freshness window and the pay floor are enforced, not guessed.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+USER_AGENT = "job-scout-agent/0.1 (+https://github.com/linekouecheu-max/job-scout-agent)"
+TIMEOUT = httpx.Timeout(20.0)
+
+PM_TITLE_RE = re.compile(r"\bproduct\s+(manager|management|lead|owner)\b|\bPM\b", re.I)
+
+
+# ---------------------------------------------------------------------------
+# URL parsing
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class AtsRef:
+    ats: str  # "greenhouse" | "ashby" | "lever" | "other"
+    board: str | None = None  # Greenhouse board token / Ashby org / Lever site
+    job_id: str | None = None
+
+
+def parse_ats_url(url: str, board_hint: str | None = None) -> AtsRef:
+    """Work out which ATS a posting URL belongs to and pull out its identifiers.
+
+    Handles company-hosted Greenhouse pages (e.g. ``stripe.com/jobs/search?gh_jid=123``),
+    where the board token isn't in the URL: ``board_hint`` supplies it, otherwise we
+    guess from the domain (``stripe.com`` -> ``stripe``).
+    """
+    u = urlparse(url.strip())
+    host = (u.hostname or "").lower()
+    parts = [p for p in u.path.split("/") if p]
+    qs = parse_qs(u.query)
+
+    if host.endswith("greenhouse.io"):
+        if "for" in qs and "token" in qs:  # embed/job_app?for=<board>&token=<id>
+            return AtsRef("greenhouse", qs["for"][0], qs["token"][0])
+        if len(parts) >= 3 and parts[1] == "jobs":
+            return AtsRef("greenhouse", parts[0], re.sub(r"\D", "", parts[2]) or None)
+        if "gh_jid" in qs and parts:
+            return AtsRef("greenhouse", board_hint or parts[0], qs["gh_jid"][0])
+    if "gh_jid" in qs:
+        guess = board_hint or _domain_stem(host)
+        return AtsRef("greenhouse", guess, qs["gh_jid"][0])
+
+    if host == "jobs.ashbyhq.com" and len(parts) >= 2:
+        return AtsRef("ashby", parts[0], parts[1])
+
+    if host in ("jobs.lever.co", "jobs.eu.lever.co") and len(parts) >= 2:
+        return AtsRef("lever", parts[0], parts[1])
+
+    return AtsRef("other")
+
+
+def _domain_stem(host: str) -> str | None:
+    bits = [b for b in host.split(".") if b not in ("www", "careers", "jobs")]
+    return bits[0] if bits else None
+
+
+# ---------------------------------------------------------------------------
+# Pay parsing
+# ---------------------------------------------------------------------------
+
+_MONEY = r"\$\s?(\d{2,3}(?:,\d{3})+|\d{2,3}(?:\.\d+)?\s?[kK])"
+PAY_RANGE_RE = re.compile(_MONEY + r"\s*(?:-|–|—|to)\s*(?:USD\s*)?" + _MONEY)
+
+
+def _money_to_int(s: str) -> int:
+    s = s.replace(",", "").replace(" ", "").lower()
+    if s.endswith("k"):
+        return int(float(s[:-1]) * 1000)
+    return int(float(s))
+
+
+def find_pay_ranges(text: str) -> list[tuple[int, int]]:
+    """Return every ``$min - $max`` annual-looking range found in free text."""
+    out = []
+    for lo, hi in PAY_RANGE_RE.findall(text or ""):
+        a, b = _money_to_int(lo), _money_to_int(hi)
+        if 30_000 <= a <= b <= 2_000_000:  # ignore hourly rates and junk
+            out.append((a, b))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Normalised result
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PostingCheck:
+    url: str
+    ats: str
+    status: str  # "open" | "closed" | "unknown"
+    title: str | None = None
+    company: str | None = None
+    location: str | None = None
+    workplace_type: str | None = None
+    first_published: str | None = None  # ISO date
+    days_since_posted: int | None = None
+    base_min: int | None = None
+    base_max: int | None = None
+    pay_source: str | None = None  # "ats_structured" | "description_text" | None
+    apply_url: str | None = None
+    description_excerpt: str | None = None
+    # Verdicts computed against the profile thresholds
+    within_freshness_window: bool | None = None
+    passes_pay_floor: bool | None = None
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _strip_html(s: str) -> str:
+    s = html.unescape(html.unescape(s or ""))
+    s = re.sub(r"<(br|/p|/li|/h\d)[^>]*>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", s)).strip()
+
+
+def _iso_to_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):  # Lever: epoch millis
+        return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _finish(
+    check: PostingCheck,
+    published: datetime | None,
+    description: str,
+    *,
+    today: datetime,
+    freshness_days: int,
+    pay_floor: int,
+    excerpt_chars: int,
+) -> PostingCheck:
+    if published:
+        check.first_published = published.date().isoformat()
+        check.days_since_posted = (today.date() - published.date()).days
+        check.within_freshness_window = check.days_since_posted <= freshness_days
+    else:
+        check.notes.append("posting date not shown")
+
+    if check.base_max is None:
+        ranges = find_pay_ranges(description)
+        if ranges:
+            # The highest-topped range is usually the SF / tier-1 band.
+            lo, hi = max(ranges, key=lambda r: r[1])
+            check.base_min, check.base_max, check.pay_source = lo, hi, "description_text"
+            if len(ranges) > 1:
+                check.notes.append(
+                    f"{len(ranges)} pay ranges in posting (location tiers?); "
+                    "used the highest — confirm it applies to the Bay Area/remote-US"
+                )
+    if check.base_max is not None:
+        check.passes_pay_floor = check.base_max >= pay_floor
+    else:
+        check.notes.append("no base pay range found on the posting")
+
+    check.description_excerpt = description[:excerpt_chars] if description else None
+    return check
+
+
+# ---------------------------------------------------------------------------
+# ATS fetchers
+# ---------------------------------------------------------------------------
+
+
+class AtsClient:
+    def __init__(
+        self,
+        *,
+        freshness_days: int,
+        pay_floor: int,
+        excerpt_chars: int = 6000,
+        today: datetime | None = None,
+        http: httpx.Client | None = None,
+    ):
+        self.freshness_days = freshness_days
+        self.pay_floor = pay_floor
+        self.excerpt_chars = excerpt_chars
+        self.today = today or datetime.now(timezone.utc)
+        self.http = http or httpx.Client(
+            timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+        )
+        self._board_cache: dict[tuple[str, str], Any] = {}
+
+    # -- public API ---------------------------------------------------------
+
+    def verify(self, url: str, board_hint: str | None = None) -> PostingCheck:
+        ref = parse_ats_url(url, board_hint)
+        try:
+            if ref.ats == "greenhouse" and ref.board and ref.job_id:
+                return self._greenhouse(url, ref)
+            if ref.ats == "ashby" and ref.board and ref.job_id:
+                return self._ashby(url, ref)
+            if ref.ats == "lever" and ref.board and ref.job_id:
+                return self._lever(url, ref)
+        except httpx.HTTPError as e:
+            return PostingCheck(url, ref.ats, "unknown", notes=[f"ATS API error: {e}"])
+        return PostingCheck(
+            url,
+            ref.ats,
+            "unknown",
+            notes=[
+                "Not a Greenhouse/Ashby/Lever URL this tool can read (or board token "
+                "unknown). Open it with web_fetch and confirm it is live with an apply "
+                "button yourself; report it with verification='web_fetch'."
+            ],
+        )
+
+    def list_pm_titles(self, url_or_board: str, ats: str | None = None) -> dict[str, Any]:
+        """All product-management titles currently posted on a company's board."""
+        if ats is None:
+            ref = parse_ats_url(url_or_board)
+        else:
+            ref = AtsRef(ats, url_or_board)
+        if not ref.board or ref.ats == "other":
+            return {"error": "Give a Greenhouse/Ashby/Lever posting URL, or ats + board token."}
+        try:
+            titles = [t for t in self._all_titles(ref) if PM_TITLE_RE.search(t)]
+        except httpx.HTTPError as e:
+            return {"error": f"ATS API error: {e}"}
+        leveled = [t for t in titles if re.search(r"\b(senior|sr\.?|staff|principal|lead|group)\b", t, re.I)]
+        return {
+            "ats": ref.ats,
+            "board": ref.board,
+            "pm_titles": sorted(set(titles)),
+            "uses_leveled_pm_titles": bool(leveled),
+        }
+
+    # -- Greenhouse ---------------------------------------------------------
+
+    def _greenhouse(self, url: str, ref: AtsRef) -> PostingCheck:
+        api = f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs/{ref.job_id}"
+        r = self.http.get(api, params={"pay_transparency": "true"})
+        if r.status_code == 404:
+            return PostingCheck(url, "greenhouse", "closed", notes=[
+                f"Greenhouse returned 404 for board '{ref.board}' job {ref.job_id}: closed, "
+                "or the board token is wrong (pass board_token if the company hosts it on its own domain)."
+            ])
+        r.raise_for_status()
+        j = r.json()
+        check = PostingCheck(
+            url=url,
+            ats="greenhouse",
+            status="open",
+            title=(j.get("title") or "").strip(),
+            company=j.get("company_name"),
+            location=(j.get("location") or {}).get("name"),
+            apply_url=j.get("absolute_url"),
+        )
+        for pr in j.get("pay_input_ranges") or []:
+            lo, hi = pr.get("min_cents"), pr.get("max_cents")
+            if lo and hi and (check.base_max is None or hi / 100 > check.base_max):
+                check.base_min, check.base_max = int(lo / 100), int(hi / 100)
+                check.pay_source = "ats_structured"
+        published = _iso_to_dt(j.get("first_published")) or _iso_to_dt(j.get("updated_at"))
+        if not j.get("first_published"):
+            check.notes.append("first_published missing; used updated_at")
+        return _finish(check, published, _strip_html(j.get("content", "")), **self._kw())
+
+    # -- Ashby --------------------------------------------------------------
+
+    def _ashby(self, url: str, ref: AtsRef) -> PostingCheck:
+        board = self._ashby_board(ref.board)
+        job = next((x for x in board.get("jobs", []) if x.get("id") == ref.job_id), None)
+        if job is None or job.get("isListed") is False:
+            return PostingCheck(url, "ashby", "closed", notes=["Not listed on the Ashby job board."])
+        check = PostingCheck(
+            url=url,
+            ats="ashby",
+            status="open",
+            title=job.get("title"),
+            company=ref.board,
+            location=job.get("location"),
+            workplace_type=job.get("workplaceType") or ("Remote" if job.get("isRemote") else None),
+            apply_url=job.get("applyUrl") or job.get("jobUrl"),
+        )
+        comp = job.get("compensation") or {}
+        for c in comp.get("summaryComponents") or []:
+            if c.get("compensationType") == "Salary" and c.get("maxValue") and "YEAR" in (c.get("interval") or ""):
+                check.base_min, check.base_max = int(c.get("minValue") or 0) or None, int(c["maxValue"])
+                check.pay_source = "ats_structured"
+        if comp.get("compensationTierSummary"):
+            check.notes.append(f"Ashby comp summary: {comp['compensationTierSummary']}")
+        return _finish(check, _iso_to_dt(job.get("publishedAt")), job.get("descriptionPlain", ""), **self._kw())
+
+    def _ashby_board(self, org: str) -> dict[str, Any]:
+        key = ("ashby", org)
+        if key not in self._board_cache:
+            r = self.http.get(
+                f"https://api.ashbyhq.com/posting-api/job-board/{org}",
+                params={"includeCompensation": "true"},
+            )
+            r.raise_for_status()
+            self._board_cache[key] = r.json()
+        return self._board_cache[key]
+
+    # -- Lever --------------------------------------------------------------
+
+    def _lever(self, url: str, ref: AtsRef) -> PostingCheck:
+        r = self.http.get(f"https://api.lever.co/v0/postings/{ref.board}/{ref.job_id}", params={"mode": "json"})
+        if r.status_code == 404:
+            return PostingCheck(url, "lever", "closed", notes=["Lever returned 404: posting closed."])
+        r.raise_for_status()
+        j = r.json()
+        cats = j.get("categories") or {}
+        check = PostingCheck(
+            url=url,
+            ats="lever",
+            status="open",
+            title=j.get("text"),
+            company=ref.board,
+            location=cats.get("location"),
+            workplace_type=j.get("workplaceType"),
+            apply_url=j.get("applyUrl") or j.get("hostedUrl"),
+        )
+        sr = j.get("salaryRange") or {}
+        if sr.get("max") and "year" in (sr.get("interval") or ""):
+            check.base_min, check.base_max = int(sr.get("min") or 0) or None, int(sr["max"])
+            check.pay_source = "ats_structured"
+        desc = "\n".join(
+            filter(None, [j.get("descriptionPlain"), j.get("additionalPlain")]
+                   + [_strip_html(l.get("content", "")) for l in j.get("lists") or []])
+        )
+        return _finish(check, _iso_to_dt(j.get("createdAt")), desc, **self._kw())
+
+    # -- helpers ------------------------------------------------------------
+
+    def _all_titles(self, ref: AtsRef) -> list[str]:
+        if ref.ats == "greenhouse":
+            r = self.http.get(f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs")
+            r.raise_for_status()
+            return [j["title"] for j in r.json().get("jobs", [])]
+        if ref.ats == "ashby":
+            return [j["title"] for j in self._ashby_board(ref.board).get("jobs", [])]
+        if ref.ats == "lever":
+            r = self.http.get(f"https://api.lever.co/v0/postings/{ref.board}", params={"mode": "json"})
+            r.raise_for_status()
+            return [j["text"] for j in r.json()]
+        return []
+
+    def _kw(self) -> dict[str, Any]:
+        return dict(
+            today=self.today,
+            freshness_days=self.freshness_days,
+            pay_floor=self.pay_floor,
+            excerpt_chars=self.excerpt_chars,
+        )

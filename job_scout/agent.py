@@ -1,0 +1,247 @@
+"""The agent loop: Claude + web search/fetch (server tools) + our ATS tools."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from typing import Any
+
+import anthropic
+from anthropic import beta_tool
+from anthropic.lib.tools import ToolError
+
+from .ats import AtsClient, PostingCheck, parse_ats_url
+from .config import Profile
+from .ledger import Ledger
+from .prompts import build_kickoff, build_system_prompt
+from .schema import AlsoSeen, Pick, Report, RunSummary
+
+log = logging.getLogger("job_scout")
+
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+MAX_REPORT_REJECTIONS = 2
+
+
+@dataclass
+class RunResult:
+    report: Report | None
+    verified: dict[str, PostingCheck]
+    usage: dict[str, int]
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    stop_reason: str | None = None
+    validation_notes: list[str] = field(default_factory=list)
+
+
+class Scout:
+    def __init__(self, profile: Profile, ledger: Ledger, today: date | None = None,
+                 client: anthropic.Anthropic | None = None):
+        self.p = profile
+        self.ledger = ledger
+        self.today = today or date.today()
+        self.client = client or anthropic.Anthropic()
+        self.ats = AtsClient(
+            freshness_days=profile.search.freshness_days,
+            pay_floor=profile.search.pay_floor_usd,
+            today=datetime.combine(self.today, datetime.min.time(), tzinfo=timezone.utc),
+        )
+        self.verified: dict[str, PostingCheck] = {}
+        self.report: Report | None = None
+        self.rejections = 0
+        self.validation_notes: list[str] = []
+        self.tool_calls: list[dict[str, Any]] = []
+
+    # ------------------------------------------------------------------ tools
+
+    def _tools(self) -> list[Any]:
+        scout = self
+
+        @beta_tool
+        def verify_posting(url: str, board_token: str | None = None) -> str:
+            """Check a job posting on the company's own ATS (Greenhouse, Ashby, Lever) via its public API.
+
+            Returns JSON with status (open/closed/unknown), title, location, workplace type,
+            original publish date, days since posted, posted base range, and whether it passes
+            the freshness window and pay floor. Use it on every role before including it.
+            For other careers sites it returns status=unknown: open those with web_fetch.
+
+            Args:
+                url: The company's posting URL (ATS or careers page, e.g. https://job-boards.greenhouse.io/acme/jobs/123 or https://acme.com/careers?gh_jid=123).
+                board_token: Greenhouse board token, only needed for company-hosted ?gh_jid= URLs when the domain name isn't the token.
+            """
+            check = scout.ats.verify(url, board_token)
+            scout.verified[_key(url)] = check
+            if check.apply_url:
+                scout.verified[_key(check.apply_url)] = check
+            scout.tool_calls.append({"tool": "verify_posting", "url": url, "status": check.status})
+            log.info("verify_posting %s -> %s %s", url, check.status, check.title or "")
+            return json.dumps(check.to_dict())
+
+        @beta_tool
+        def list_company_pm_titles(posting_url: str) -> str:
+            """List every product-manager title a company currently posts on its ATS, to tell whether it levels its PMs.
+
+            Args:
+                posting_url: Any Greenhouse, Ashby or Lever posting URL from that company.
+            """
+            res = scout.ats.list_pm_titles(posting_url)
+            scout.tool_calls.append({"tool": "list_company_pm_titles", "url": posting_url})
+            return json.dumps(res)
+
+        @beta_tool
+        def record_web_verification(url: str, is_live_with_apply_button: bool, evidence: str) -> str:
+            """Record that you opened a non-Greenhouse/Ashby/Lever posting with web_fetch in this run.
+
+            Call this after web_fetch on Workday or custom careers pages, before reporting them.
+
+            Args:
+                url: The company careers-site posting URL you fetched.
+                is_live_with_apply_button: True only if the page loaded as an open posting with an apply form or button.
+                evidence: Short quote or description of what showed it is open (e.g. 'Apply for this job button').
+            """
+            check = PostingCheck(url, parse_ats_url(url).ats, "open" if is_live_with_apply_button else "closed",
+                                 notes=[f"web_fetch: {evidence}"])
+            scout.verified.setdefault(_key(url), check)
+            scout.tool_calls.append({"tool": "record_web_verification", "url": url, "open": is_live_with_apply_button})
+            return "recorded"
+
+        @beta_tool
+        def submit_report(picks: list[Pick], also_seen: list[AlsoSeen], summary: RunSummary) -> str:
+            """Submit the final ranked report. Call exactly once, at the end of the run.
+
+            Args:
+                picks: Top picks in score order (highest first).
+                also_seen: Other roles that passed the hard filters but scored lower.
+                summary: Screening counts and source coverage.
+            """
+            report = Report(picks=picks, also_seen=also_seen, summary=summary)
+            problems = scout.validate(report)
+            if problems and scout.rejections < MAX_REPORT_REJECTIONS:
+                scout.rejections += 1
+                raise ToolError("Report rejected. Fix these and call submit_report again:\n- "
+                                + "\n- ".join(problems))
+            if problems:
+                scout.validation_notes = problems
+                report = scout.drop_invalid(report)
+            scout.report = report
+            scout.tool_calls.append({"tool": "submit_report", "picks": len(report.picks)})
+            return "Report accepted. You're done; reply with one short line."
+
+        return [verify_posting, list_company_pm_titles, record_web_verification, submit_report]
+
+    # ------------------------------------------------------------- validation
+
+    def _pick_problems(self, item: Pick | AlsoSeen) -> list[str]:
+        s = self.p.search
+        out: list[str] = []
+        label = f"{item.company} — {item.title}"
+        check = self.verified.get(_key(item.ats_url))
+        if check is None or check.status != "open":
+            out.append(f"{label}: {item.ats_url} was not verified open in this run "
+                       "(call verify_posting, or web_fetch + record_web_verification).")
+        elif check.ats != "other":
+            if check.within_freshness_window is False:
+                out.append(f"{label}: first published {check.first_published}, "
+                           f"older than {s.freshness_days} days.")
+            if check.passes_pay_floor is False:
+                out.append(f"{label}: posted base tops out at ${check.base_max:,}, "
+                           f"below ${s.pay_floor_usd:,}.")
+            if (check.base_max is None and isinstance(item, Pick)
+                    and item.title_type != "staff"):
+                out.append(f"{label}: {item.title_type} titles need a posted base range.")
+        if self.ledger.was_seen(item.company, item.title, self.today, s.repeat_window_days):
+            out.append(f"{label}: already sent in the last {s.repeat_window_days} days.")
+        if isinstance(item, Pick) and item.title_type in ("unleveled", "senior") and not item.watch_out:
+            out.append(f"{label}: watch_out is required for {item.title_type} titles.")
+        return out
+
+    def validate(self, r: Report) -> list[str]:
+        problems = [p for item in [*r.picks, *r.also_seen] for p in self._pick_problems(item)]
+        if len(r.picks) > self.p.search.max_picks:
+            problems.append(f"At most {self.p.search.max_picks} picks.")
+        scores = [x.score for x in r.picks]
+        if scores != sorted(scores, reverse=True):
+            problems.append("Picks must be in score order, highest first.")
+        return problems
+
+    def drop_invalid(self, r: Report) -> Report:
+        """Last resort after repeated rejections: remove items that still break the rules."""
+        def ok(item: Pick | AlsoSeen) -> bool:
+            # Missing watch-out is cosmetic; the renderer adds a default.
+            return not [p for p in self._pick_problems(item) if "watch_out" not in p]
+        picks = sorted([x for x in r.picks if ok(x)], key=lambda x: -x.score)[: self.p.search.max_picks]
+        also = [x for x in r.also_seen if ok(x)][: self.p.search.max_also_seen]
+        return Report(picks=picks, also_seen=also, summary=r.summary)
+
+    # -------------------------------------------------------------------- run
+
+    def run(self) -> RunResult:
+        a = self.p.agent
+        recent = self.ledger.recent(self.today, self.p.search.repeat_window_days)
+        server_tools = [
+            {
+                "type": "web_search_20260209",
+                "name": "web_search",
+                "max_uses": a.web_search_max_uses,
+                "user_location": {
+                    "type": "approximate",
+                    "city": a.search_city,
+                    "region": a.search_region,
+                    "country": a.search_country,
+                    "timezone": a.search_timezone,
+                },
+            },
+            {
+                "type": "web_fetch_20260209",
+                "name": "web_fetch",
+                "max_uses": a.web_fetch_max_uses,
+                "max_content_tokens": a.web_fetch_max_content_tokens,
+            },
+        ]
+        runner = self.client.beta.messages.tool_runner(
+            model=a.model,
+            max_tokens=16000,  # per turn; keeps non-streaming requests under SDK timeouts
+            max_iterations=a.max_iterations,
+            system=build_system_prompt(self.p),
+            messages=[{"role": "user", "content": build_kickoff(self.p, self.today, recent)}],
+            tools=[*server_tools, *self._tools()],
+            output_config={"effort": a.effort},
+            cache_control={"type": "ephemeral"},
+            # If a safety classifier declines a turn, the API reruns it on a fallback model.
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+        )
+
+        usage: dict[str, int] = {}
+        last = None
+        for message in runner:
+            last = message
+            _add_usage(usage, message.usage)
+            for block in message.content:
+                if block.type == "server_tool_use":
+                    q = block.input.get("query") or block.input.get("url")
+                    log.info("%s: %s", block.name, q)
+                    self.tool_calls.append({"tool": block.name, "input": q})
+            if self.report is not None and message.stop_reason == "end_turn":
+                break
+
+        stop = last.stop_reason if last else None
+        if stop == "refusal":
+            log.warning("Run ended in a refusal: %s", getattr(last, "stop_details", None))
+        if self.report is None:
+            log.warning("Agent stopped (%s) without submitting a report.", stop)
+        return RunResult(self.report, self.verified, usage, self.tool_calls, stop, self.validation_notes)
+
+
+def _key(url: str) -> str:
+    return url.strip().rstrip("/").split("#")[0].lower()
+
+
+def _add_usage(acc: dict[str, int], u: Any) -> None:
+    for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        acc[k] = acc.get(k, 0) + (getattr(u, k, 0) or 0)
+    stu = getattr(u, "server_tool_use", None)
+    if stu:
+        for k in ("web_search_requests", "web_fetch_requests"):
+            acc[k] = acc.get(k, 0) + (getattr(stu, k, 0) or 0)

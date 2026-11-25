@@ -1,0 +1,74 @@
+"""Profile file: who the search is for and what counts as a match.
+
+Everything personal lives in this YAML file, which you keep somewhere private (see
+README). The numeric fields are enforced in code; the markdown fields are given to the
+model as its search and scoring policy.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class Candidate(BaseModel):
+    name: str
+    home_base: str = Field(description="Where the candidate lives, for commute judgments.")
+    school_keyword: str | None = Field(
+        None, description="Alumni keyword for the LinkedIn people link, e.g. 'Wharton'."
+    )
+    background: str
+    resume_evidence: list[str] = []
+    known_gaps: list[str] = []
+
+
+class Source(BaseModel):
+    name: str
+    how: str = Field(description="Queries / URLs the agent must use for this source.")
+
+
+class Search(BaseModel):
+    pay_floor_usd: int = 200_000
+    freshness_days: int = 21
+    preferred_freshness_days: int = 7
+    repeat_window_days: int = 21
+    max_picks: int = 3
+    max_also_seen: int = 5
+    required_sources: list[Source]
+    extra_sources: list[str] = []
+    query_guidance: str = ""
+
+
+class Policy(BaseModel):
+    hard_filters: str
+    fit_ranking: str
+    scoring: str
+    watch_outs: str = ""
+
+
+class AgentSettings(BaseModel):
+    model: str = "claude-sonnet-5-5"
+    effort: str = "medium"
+    max_iterations: int = 60
+    web_search_max_uses: int = 45
+    web_fetch_max_uses: int = 35
+    web_fetch_max_content_tokens: int = 12_000
+    search_city: str = "San Francisco"
+    search_region: str = "California"
+    search_country: str = "US"
+    search_timezone: str = "America/Los_Angeles"
+
+
+class Profile(BaseModel):
+    candidate: Candidate
+    search: Search
+    policy: Policy
+    agent: AgentSettings = AgentSettings()
+    report_title: str = "Job Scout"
+
+
+def load_profile(path: str | Path) -> Profile:
+    data = yaml.safe_load(Path(path).read_text())
+    return Profile.model_validate(data)

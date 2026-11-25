@@ -1,0 +1,144 @@
+# Job Scout Agent
+
+An AI agent that finds **2-3 fresh, live, well-matched job openings** for you every
+morning and emails you a ranked shortlist. It's built on Claude (web search + web fetch),
+and checks postings directly against public applicant-tracking-system (ATS) APIs.
+
+It started as a scheduled prompt for a Staff Product Manager search in the SF Bay Area.
+This repo is the same idea, rebuilt as a standalone agent anyone can fork and point at
+their own search.
+
+```
+#1. Staff Product Manager, Payments — Acme · 91/100 · Apply
+- Mission: Acme helps small businesses get paid.
+- Problem space: Owns checkout conversion and failed-payment recovery across web and mobile.
+- Location / model: San Francisco, hybrid 2 days
+- Base: $226K–$283K
+- Posted: 2026-11-21
+- Why it fits: Led a failed-payment recovery 0→1 launch, which maps directly onto the dunning roadmap.
+- Gaps: none significant
+- Network: connections · alumni
+- Link: https://job-boards.greenhouse.io/acme/jobs/1234567
+```
+
+## Why an agent, and what's deterministic
+
+Job search is a mix of fuzzy and exact work. The fuzzy part (finding roles across a
+dozen boards, judging seniority and domain fit, scoring against a resume) is where an LLM
+earns its keep. The exact part (is the posting still open, when was it *first* published,
+what's the posted base range) shouldn't be left to model judgment, so it's done in code:
+
+| Step | Who does it |
+|---|---|
+| Discover roles across Greenhouse, Ashby, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
+| Read careers pages, company mission, LinkedIn slug | Claude via `web_fetch` |
+| **Live? First published? Base range?** | `verify_posting` → Greenhouse / Ashby / Lever public APIs |
+| Does the company level its PMs? | `list_company_pm_titles` → same APIs |
+| Score and write up each pick | Claude, against the rubric in your profile |
+| **Reject picks that weren't verified open, are stale, underpaid, or already sent** | `submit_report` validator, which sends errors back to Claude to fix |
+| Render, email, open issue, remember what was sent | Plain Python |
+
+So the "live-posting rule" isn't just in the prompt: a report that includes a role whose
+ATS page wasn't confirmed open *in this run* gets bounced back to the agent.
+
+```
+job_scout/
+  agent.py    tool-runner loop, custom tools, report validation
+  ats.py      Greenhouse / Ashby / Lever clients, pay & date normalisation
+  prompts.py  system prompt (stable → prompt-cached) + per-run kickoff
+  schema.py   the structured report (pydantic)
+  ledger.py   "already sent" memory, matched on company + title
+  render.py   Markdown + HTML email
+  deliver.py  SMTP email, GitHub issue
+  cli.py      job-scout run / job-scout verify
+```
+
+## Quick start (local)
+
+```bash
+pip install -e ".[dev]"
+export ANTHROPIC_API_KEY=...
+cp profiles/example.yaml my-profile.local.yaml   # *.local.yaml is git-ignored; edit it
+job-scout run --profile my-profile.local.yaml --ledger seen.json --dry-run
+```
+
+`--dry-run` prints the report and writes `reports/<date>.md` plus a run log, without
+emailing or updating the ledger.
+
+Check a single posting without calling Claude:
+
+```bash
+job-scout verify https://job-boards.greenhouse.io/acme/jobs/1234567
+```
+
+## Your profile
+
+Everything personal lives in one YAML file (see [`profiles/example.yaml`](profiles/example.yaml)):
+
+- `candidate`: background, resume evidence to match against, known gaps, alumni keyword.
+- `search`: pay floor, freshness window, repeat window, required sources and how to
+  query each one. **These numbers are enforced in code.**
+- `policy`: hard filters, fit ranking, scoring rubric and watch-outs, in Markdown. This
+  is the agent's judgment guide.
+- `agent`: model, effort, tool-use caps.
+
+### Keep your profile private
+
+Your profile is effectively your resume plus your salary floor, and the ledger is your
+job-search history. Don't commit them to a public repo. The recommended setup is a
+**private "data" repo** that holds `profile.yaml`, `seen.json` and the workflow. It installs
+this package from GitHub on each run.
+
+## Deploy: weekday email via GitHub Actions
+
+1. Create a **private** repo, e.g. `job-scout-data`.
+2. Add `profile.yaml` (your filled-in profile) at its root.
+3. Copy [`deploy/scout.yml`](deploy/scout.yml) to `.github/workflows/scout.yml` there,
+   (if you forked this repo, change `linekouecheu-max` to your account).
+4. Add repository secrets (Settings → Secrets and variables → Actions):
+   - `ANTHROPIC_API_KEY`
+   - `SMTP_USER`: your Gmail address
+   - `SMTP_PASSWORD`: a Gmail [app password](https://myaccount.google.com/apppasswords) (needs 2-Step Verification)
+   - `EMAIL_TO`: where to send the report
+5. Run it once by hand: Actions → Job scout → Run workflow (tick *dry run* first).
+
+Each run emails the report, opens an issue in the private repo (handy as a searchable
+history), and commits the updated `seen.json` plus a JSON run log to `reports/`.
+`GITHUB_TOKEN` is provided by Actions, so no personal access token is needed.
+
+Other SMTP providers work too: set `SMTP_HOST` / `SMTP_PORT` in the workflow.
+
+## Cost and tuning
+
+- Default model: `claude-sonnet-5-5` at `effort: medium`. A run is roughly 20-45
+  searches and 10-30 page fetches. Watch the `usage` line in the logs and the Anthropic
+  Console for your real per-run cost.
+- The system prompt is stable across runs and turns, so it's prompt-cached.
+- Caps: `web_search_max_uses`, `web_fetch_max_uses`, `max_iterations` in the profile.
+- Refusal fallback: requests opt into the API's server-side fallback
+  (`fallbacks: "default"`), so a rare false-positive safety decline is retried on a
+  fallback model instead of ending the run.
+
+## Limits
+
+- LinkedIn and Glassdoor block automated page loads; they're used through search
+  snippets for discovery only. A role still has to be found and verified on the
+  company's own site to be reported.
+- Workday and custom careers pages aren't covered by `verify_posting`. The agent opens
+  them with `web_fetch` and records what it saw (`verification: web_fetch`).
+- Network counts (your LinkedIn connections and alumni at each company) need your
+  signed-in LinkedIn, so the report gives one-click links instead of numbers.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Tests cover URL parsing, pay and date normalisation for each ATS (with mocked HTTP),
+report validation, the ledger and rendering. They make no API calls.
+
+## License
+
+MIT
