@@ -68,7 +68,7 @@ def test_valid_report_passes(scout):
 def test_search_coverage_enforced(scout):
     scout.tool_calls += [{"tool": "web_search", "input": 'site:job-boards.greenhouse.io "Staff Software Engineer"'}]
     problems = scout.validate(Report(picks=[pick()], summary=SUMMARY))
-    assert any("Only 1 web searches" in p for p in problems)
+    assert any("Only 1 distinct web searches" in p for p in problems)
     assert any('"Senior Staff Software Engineer": 0 searches' in p for p in problems)
     assert any("Required source Ashby" in p for p in problems)
     assert not any("Required source Greenhouse" in p for p in problems)
@@ -185,3 +185,12 @@ def test_kickoff_lists_sweep_hits():
     text = build_kickoff(p, TODAY, [], [hit], boards_swept=12)
     assert "1 fresh PM postings" in text and "12 target company boards" in text
     assert "Acme — Staff PM, Billing | San Francisco | Hybrid | posted 2026-11-20 (5d)" in text
+
+
+def test_repeated_queries_do_not_count(scout):
+    cover(scout)
+    scout.tool_calls = [c for c in scout.tool_calls if "Senior Staff" not in str(c["input"])]
+    scout.tool_calls += [{"tool": "web_search", "input": 'site:jobs.ashbyhq.com "Senior Staff Software Engineer"'}] * 5
+    problems = scout._search_problems()
+    assert any("Only 8 distinct" in p for p in problems)
+    assert any('"Senior Staff Software Engineer": 1 searches' in p for p in problems)

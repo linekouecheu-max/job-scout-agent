@@ -177,13 +177,21 @@ class Scout:
     def _search_problems(self) -> list[str]:
         """The search-coverage rules from the profile, checked against what actually ran."""
         s = self.p.search
-        searches = [c for c in self.tool_calls if c["tool"] == "web_search"]
-        count = max(len(searches), self.usage.get("web_search_requests", 0))
+        # Count distinct queries only: re-running a query adds cost, not coverage.
+        seen_q: set[str] = set()
+        searches = []
+        for c in self.tool_calls:
+            q = " ".join(str(c.get("input") or "").lower().split())
+            if c["tool"] == "web_search" and q and q not in seen_q:
+                seen_q.add(q)
+                searches.append(c)
+        count = len(searches)
         out: list[str] = []
         need = s.required_searches()
         if count < need:
-            out.append(f"Only {count} web searches so far; this profile requires at least {need} "
-                       f"(3 per title family, 1+ per required source). Keep searching before submitting.")
+            out.append(f"Only {count} distinct web searches so far (repeats don't count); this profile "
+                       f"requires at least {need} (3 per title family, 1+ per required source). "
+                       f"Keep searching before submitting.")
         haystack = "\n".join(str(c.get("input") or "") for c in self.tool_calls
                              if c["tool"] in ("web_search", "web_fetch", "code_execution")).lower()
         # Each query counts toward the most specific family it names, so "Staff Product
