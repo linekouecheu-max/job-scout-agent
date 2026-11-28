@@ -34,9 +34,27 @@ SUMMARY = RunSummary(roles_screened=20, roles_passed_hard_filters=2, senior_titl
                      aggregator_only_dropped=1, repeats_dropped=0)
 
 
+# Searches that satisfy the example profile's coverage rules (2 families x 3, 4 sources).
+FULL_SEARCHES = [
+    *[f'site:job-boards.greenhouse.io "Staff Software Engineer" payments {i}' for i in range(3)],
+    *[f'site:jobs.ashbyhq.com "Senior Staff Software Engineer" platform {i}' for i in range(3)],
+    'site:jobs.lever.co "Staff Software Engineer" Seattle',
+    'site:linkedin.com/jobs "Staff Software Engineer" remote',
+    '"Staff Software Engineer" payments Seattle hybrid',
+    '"Staff Software Engineer" platform remote US',
+]
+
+
+def cover(s):
+    s.tool_calls += [{"tool": "web_search", "input": q} for q in FULL_SEARCHES]
+    return s
+
+
 @pytest.fixture
 def scout(tmp_path):
-    s = Scout(load_profile(PROFILE), Ledger(tmp_path / "seen.json"), today=TODAY, client=object())
+    profile = load_profile(PROFILE)
+    profile.search.target_boards = []  # no network in tests
+    s = Scout(profile, Ledger(tmp_path / "seen.json"), today=TODAY, client=object())
     s.verified[_key("https://jobs.lever.co/acme/1")] = PostingCheck(
         "https://jobs.lever.co/acme/1", "lever", "open", base_max=280_000,
         within_freshness_window=True, passes_pay_floor=True)
@@ -44,7 +62,34 @@ def scout(tmp_path):
 
 
 def test_valid_report_passes(scout):
-    assert scout.validate(Report(picks=[pick()], summary=SUMMARY)) == []
+    assert scout.validate(Report(picks=[pick()], summary=cover(scout) and SUMMARY)) == []
+
+
+def test_search_coverage_enforced(scout):
+    scout.tool_calls += [{"tool": "web_search", "input": 'site:job-boards.greenhouse.io "Staff Software Engineer"'}]
+    problems = scout.validate(Report(picks=[pick()], summary=SUMMARY))
+    assert any("Only 1 web searches" in p for p in problems)
+    assert any('"Senior Staff Software Engineer": 0 searches' in p for p in problems)
+    assert any("Required source Ashby" in p for p in problems)
+    assert not any("Required source Greenhouse" in p for p in problems)
+
+
+def test_family_counting_uses_most_specific_family():
+    from job_scout.agent import _names_family
+
+    fams = ["Staff Product Manager", "Product Manager", "Senior Product Manager"]
+    q = '"staff product manager" payments san francisco'
+    assert _names_family(q, "Staff Product Manager", fams)
+    assert not _names_family(q, "Product Manager", fams)
+    assert _names_family('"product manager" OR "staff product manager" growth', "Product Manager", fams)
+
+
+def test_source_coverage_pattern_from_how():
+    from job_scout.config import Source
+
+    src = Source(name="Wellfound", how="web_search with site:wellfound.com and site:angel.co")
+    assert src.coverage_pattern() == r"angel\.co|wellfound\.com"
+    assert Source(name="X", how="anything", match="").coverage_pattern() is None
 
 
 def test_unverified_url_is_rejected(scout):
@@ -59,7 +104,7 @@ def test_stale_and_underpaid_rejected(scout):
     problems = scout.validate(Report(picks=[], also_seen=[AlsoSeen(
         title="x", company="y", score=60, reason_lower="z", ats_url="https://jobs.lever.co/acme/3")],
         summary=SUMMARY))
-    assert len(problems) == 2
+    assert len([p for p in problems if "acme/3" in p or "y — x" in p]) == 2
 
 
 def test_repeat_rejected_and_dropped(scout):
@@ -80,7 +125,7 @@ def test_senior_requires_watch_out_and_pay(scout):
 
 def test_order_enforced(scout):
     r = Report(picks=[pick(score=70, verdict="Worth a shot"), pick(score=90)], summary=SUMMARY)
-    assert "score order" in scout.validate(r)[-1]
+    assert any("score order" in p for p in scout.validate(r))
 
 
 def test_ledger_roundtrip(tmp_path):

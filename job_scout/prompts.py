@@ -37,7 +37,8 @@ open the posting with `web_fetch` and confirm it is live with an apply button yo
 6. **Score** every role that passes the hard filters, research mission, problem space \
 and the LinkedIn company slug for the top picks.
 7. **Submit** with `submit_report`, exactly once at the end. If it returns validation \
-errors, fix them and call it again.
+errors, fix them and call it again. It also checks search coverage (minimum \
+searches, every title family, every required source), so finish searching first.
 
 # Live-posting rule (hard filter, no exceptions)
 

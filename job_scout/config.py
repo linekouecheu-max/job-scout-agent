@@ -7,6 +7,7 @@ model as its search and scoring policy.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -27,6 +28,17 @@ class Candidate(BaseModel):
 class Source(BaseModel):
     name: str
     how: str = Field(description="Queries / URLs the agent must use for this source.")
+    match: str | None = Field(
+        None,
+        description="Regex that a search query or fetched URL must contain for this source to "
+        "count as searched. Defaults to the site: domains named in `how`; empty string disables.",
+    )
+
+    def coverage_pattern(self) -> str | None:
+        if self.match is not None:
+            return self.match or None
+        domains = re.findall(r"(?:site:|https?://(?:www\.)?)([a-z0-9.-]+\.[a-z]{2,})", self.how, re.I)
+        return "|".join(sorted({re.escape(d.lower()) for d in domains})) or None
 
 
 class TargetBoard(BaseModel):
@@ -65,7 +77,17 @@ class Search(BaseModel):
         default_factory=list,
         description="Title families every run must search, e.g. 'Staff Product Manager'.",
     )
+    min_web_searches: int | None = Field(
+        None,
+        description="Searches a run must make before its report is accepted. Default: 3 per "
+        "title family plus 1 per required source.",
+    )
     target_boards: list[TargetBoard] = []
+
+    def required_searches(self) -> int:
+        if self.min_web_searches is not None:
+            return self.min_web_searches
+        return 3 * len(self.title_families) + len(self.required_sources)
     sweep: Sweep = Sweep()
 
 

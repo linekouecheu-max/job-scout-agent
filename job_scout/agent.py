@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any
@@ -57,6 +58,7 @@ class Scout:
         self.rejections = 0
         self.validation_notes: list[str] = []
         self.tool_calls: list[dict[str, Any]] = []
+        self.usage: dict[str, int] = {}
 
     # ------------------------------------------------------------------ tools
 
@@ -172,8 +174,39 @@ class Scout:
             out.append(f"{label}: watch_out is required for {item.title_type} titles.")
         return out
 
+    def _search_problems(self) -> list[str]:
+        """The search-coverage rules from the profile, checked against what actually ran."""
+        s = self.p.search
+        searches = [c for c in self.tool_calls if c["tool"] == "web_search"]
+        count = max(len(searches), self.usage.get("web_search_requests", 0))
+        out: list[str] = []
+        need = s.required_searches()
+        if count < need:
+            out.append(f"Only {count} web searches so far; this profile requires at least {need} "
+                       f"(3 per title family, 1+ per required source). Keep searching before submitting.")
+        haystack = "\n".join(str(c.get("input") or "") for c in self.tool_calls
+                             if c["tool"] in ("web_search", "web_fetch", "code_execution")).lower()
+        # Each query counts toward the most specific family it names, so "Staff Product
+        # Manager" queries don't also satisfy a plain "Product Manager" family.
+        per_family = {f: 0 for f in s.title_families}
+        by_length = sorted(s.title_families, key=len, reverse=True)
+        for c in searches:
+            q = str(c.get("input") or "").lower()
+            fam = next((f for f in by_length if _names_family(q, f, s.title_families)), None)
+            if fam:
+                per_family[fam] += 1
+        for fam, n in per_family.items():
+            if n < 3:
+                out.append(f'Title family "{fam}": {n} searches so far, need at least 3.')
+        for src in s.required_sources:
+            pat = src.coverage_pattern()
+            if pat and not re.search(pat, haystack, re.I):
+                out.append(f"Required source {src.name} hasn't been searched this run ({src.how}).")
+        return out
+
     def validate(self, r: Report) -> list[str]:
         problems = [p for item in [*r.picks, *r.also_seen] for p in self._pick_problems(item)]
+        problems += self._search_problems()
         if len(r.picks) > self.p.search.max_picks:
             problems.append(f"At most {self.p.search.max_picks} picks.")
         scores = [x.score for x in r.picks]
@@ -241,7 +274,7 @@ class Scout:
             fallbacks="default",
         )
 
-        usage: dict[str, int] = {}
+        usage = self.usage
         logged: set[str] = set()
         last = None
         for message in runner:
@@ -250,7 +283,7 @@ class Scout:
             for block in message.content:
                 if block.type == "server_tool_use" and block.id not in logged:
                     logged.add(block.id)
-                    q = block.input.get("query") or block.input.get("url")
+                    q = block.input.get("query") or block.input.get("url") or block.input.get("code")
                     log.info("%s: %s", block.name, q)
                     self.tool_calls.append({"tool": block.name, "input": q})
             if self.report is not None and message.stop_reason == "end_turn":
@@ -266,6 +299,25 @@ class Scout:
             log.info("Learned %d new boards: %s", len(learned), ", ".join(b.name for b in learned))
         return RunResult(self.report, self.verified, usage, self.tool_calls, stop, self.validation_notes,
                          hits, sweep_errors, len(boards))
+
+
+def _names_family(query: str, family: str, families: list[str]) -> bool:
+    """True if `family` appears in `query` on its own, not only inside a longer family
+    (so "staff product manager" doesn't count as the plain "product manager" family)."""
+    fam = family.lower()
+    longer = [g.lower() for g in families if len(g) > len(family) and fam in g.lower()]
+    start = query.find(fam)
+    while start != -1:
+        embedded = False
+        for g in longer:
+            off = g.find(fam)
+            if query[max(0, start - off): start - off + len(g)] == g:
+                embedded = True
+                break
+        if not embedded:
+            return True
+        start = query.find(fam, start + 1)
+    return False
 
 
 def _key(url: str) -> str:

@@ -37,6 +37,7 @@ what's the posted base range) shouldn't be left to model judgment, so it's done 
 | Does the company level its PMs? | `list_company_pm_titles` → same APIs |
 | Score and write up each pick | Claude, against the rubric in your profile |
 | **Reject picks that weren't verified open, are stale, underpaid, or already sent** | `submit_report` validator, which sends errors back to Claude to fix |
+| **Reject reports from runs that skipped searching** (too few searches, a title family or required source missing) | Same validator, checked against the searches that actually ran |
 | Render, email, open issue, remember what was sent | Plain Python |
 
 ### Why a board sweep, not just search
@@ -50,6 +51,10 @@ So each run starts by pulling every posting from your `target_boards` and handin
 fresh, title- and location-matching ones to the agent as leads. Search still runs for
 companies you haven't listed, and every board behind a role the agent verifies is
 remembered in `boards.json`, so the sweep grows on its own.
+
+Good sweep leads also tempt the agent to stop searching early (in testing it ran 9
+of the 16 searches its profile requires). So search coverage is checked in code too:
+a minimum number of searches, at least 3 per title family, and every required source.
 
 So the "live-posting rule" isn't just in the prompt: a report that includes a role whose
 ATS page wasn't confirmed open *in this run* gets bounced back to the agent.

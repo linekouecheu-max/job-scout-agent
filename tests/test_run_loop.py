@@ -39,7 +39,9 @@ def _scout(script, calls):
         calls.append(json.loads(req.content))
         return httpx2.Response(200, json=script[len(calls) - 1])
     client = anthropic.Anthropic(api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
-    return Scout(load_profile(PROFILE), Ledger(None), today=date(2026, 11, 25), client=client)
+    profile = load_profile(PROFILE)
+    profile.search.target_boards = []  # no network in tests
+    return Scout(profile, Ledger(None), today=date(2026, 11, 25), client=client)
 
 
 def test_request_shape_and_unverified_rejection():
@@ -59,6 +61,8 @@ def test_request_shape_and_unverified_rejection():
 def test_verified_report_is_accepted():
     calls = []
     scout = _scout([_submit(1), _reply([{"type": "text", "text": "done"}], "end_turn")], calls)
+    from tests.test_agent import cover
+    cover(scout)
     scout.verified[_key(PICK["ats_url"])] = PostingCheck(
         PICK["ats_url"], "lever", "open", base_max=280_000, within_freshness_window=True, passes_pay_floor=True)
     res = scout.run()
