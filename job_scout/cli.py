@@ -15,6 +15,7 @@ from .config import load_profile
 def _run(args: argparse.Namespace) -> int:
     from . import deliver, render
     from .agent import Scout
+    from .boards import BoardStore
     from .ledger import Ledger
 
     profile = load_profile(args.profile)
@@ -22,9 +23,12 @@ def _run(args: argparse.Namespace) -> int:
         profile.agent.model = args.model
     today = date.fromisoformat(args.date) if args.date else date.today()
     ledger = Ledger(Path(args.ledger) if args.ledger else None)
+    boards = BoardStore(Path(args.boards) if args.boards else None)
 
-    result = Scout(profile, ledger, today=today).run()
+    result = Scout(profile, ledger, today=today, boards=boards).run()
     logging.info("usage: %s", json.dumps(result.usage))
+    # Boards are learned even on dry runs and failed runs: they only widen future sweeps.
+    boards.save()
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -34,6 +38,8 @@ def _run(args: argparse.Namespace) -> int:
         "tool_calls": result.tool_calls,
         "verified": {k: v.to_dict() for k, v in result.verified.items()},
         "validation_notes": result.validation_notes,
+        "sweep": {"boards": result.boards_swept, "errors": result.sweep_errors,
+                  "hits": [h.__dict__ for h in result.sweep_hits]},
         "report": result.report.model_dump() if result.report else None,
     }, indent=2, default=str))
 
@@ -68,6 +74,26 @@ def _verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sweep(args: argparse.Namespace) -> int:
+    from .ats import AtsClient, Board
+    from .boards import BoardStore
+
+    p = load_profile(args.profile)
+    sw = p.search.sweep
+    boards = BoardStore(Path(args.boards) if args.boards else None).boards(
+        [Board(b.name, b.ats, b.board) for b in p.search.target_boards])
+    client = AtsClient(freshness_days=p.search.freshness_days, pay_floor=p.search.pay_floor_usd)
+    hits, errors = client.sweep(boards, title_include=sw.title_include, title_exclude=sw.title_exclude,
+                                location_include=sw.location_include)
+    for h in hits:
+        print(f"{h.days_since_posted if h.days_since_posted is not None else '?':>3}d  {h.company} — {h.title}"
+              f"  | {h.location or ''}  | {h.url}")
+    print(f"\n{len(hits)} fresh postings across {len(boards)} boards; {len(errors)} errors", file=sys.stderr)
+    for e in errors:
+        print(f"  error: {e}", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="job-scout", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -75,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="Run the scout once.")
     r.add_argument("--profile", required=True, help="Path to your profile YAML.")
     r.add_argument("--ledger", help="JSON file of roles already sent (created if missing).")
+    r.add_argument("--boards", help="JSON file of company boards the agent discovered (created if missing).")
     r.add_argument("--out", default="reports", help="Directory for the report and run log.")
     r.add_argument("--email", action="store_true", help="Send the report by email (SMTP_* env vars).")
     r.add_argument("--issue", action="store_true", help="Open a GitHub issue (GITHUB_TOKEN, ISSUE_REPO).")
@@ -89,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--freshness-days", type=int, default=21)
     v.add_argument("--pay-floor", type=int, default=200_000)
     v.set_defaults(func=_verify)
+
+    s = sub.add_parser("sweep", help="Sweep the profile's target boards for fresh PM postings (no Claude call).")
+    s.add_argument("--profile", required=True)
+    s.add_argument("--boards", help="Discovered-boards JSON to include.")
+    s.set_defaults(func=_sweep)
 
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)

@@ -110,3 +110,33 @@ def test_render_markdown_and_html():
     assert "Screened 20 roles" in md
     assert "<a href=" in render.to_html(r, p, TODAY)
     assert render.subject(r, p, TODAY).endswith("(88) +1 more")
+
+
+def test_board_store_learns_verified_boards(tmp_path):
+    from job_scout.ats import Board
+    from job_scout.boards import BoardStore
+
+    store = BoardStore(tmp_path / "boards.json")
+    curated = [Board("Acme", "greenhouse", "acme")]
+    checks = [
+        PostingCheck("https://job-boards.greenhouse.io/acme/jobs/1", "greenhouse", "open", board="acme"),
+        PostingCheck("https://stripe.com/jobs?gh_jid=9", "greenhouse", "open", board="stripe", company="Stripe"),
+        PostingCheck("https://jobs.ashbyhq.com/beta/x", "ashby", "closed", board="beta"),
+        PostingCheck("https://careers.example.com/1", "other", "open"),
+    ]
+    added = store.learn(checks, curated, TODAY)
+    assert [(b.name, b.ats, b.board) for b in added] == [("Stripe", "greenhouse", "stripe")]
+    store.save()
+    again = BoardStore(tmp_path / "boards.json")
+    assert [b.board for b in again.boards(curated)] == ["acme", "stripe"]
+
+
+def test_kickoff_lists_sweep_hits():
+    from job_scout.ats import SweepHit
+
+    p = load_profile(PROFILE)
+    hit = SweepHit("Acme", "Staff PM, Billing", "San Francisco", "Hybrid",
+                   "https://job-boards.greenhouse.io/acme/jobs/1", "2026-11-20", 5)
+    text = build_kickoff(p, TODAY, [], [hit], boards_swept=12)
+    assert "1 fresh PM postings" in text and "12 target company boards" in text
+    assert "Acme — Staff PM, Billing | San Francisco | Hybrid | posted 2026-11-20 (5d)" in text

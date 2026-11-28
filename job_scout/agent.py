@@ -12,7 +12,8 @@ import anthropic
 from anthropic import beta_tool
 from anthropic.lib.tools import ToolError
 
-from .ats import AtsClient, PostingCheck, parse_ats_url
+from .ats import AtsClient, Board, PostingCheck, SweepHit, parse_ats_url
+from .boards import BoardStore
 from .config import Profile
 from .ledger import Ledger
 from .prompts import build_kickoff, build_system_prompt
@@ -32,13 +33,18 @@ class RunResult:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     stop_reason: str | None = None
     validation_notes: list[str] = field(default_factory=list)
+    sweep_hits: list[SweepHit] = field(default_factory=list)
+    sweep_errors: list[str] = field(default_factory=list)
+    boards_swept: int = 0
 
 
 class Scout:
     def __init__(self, profile: Profile, ledger: Ledger, today: date | None = None,
-                 client: anthropic.Anthropic | None = None):
+                 client: anthropic.Anthropic | None = None, boards: BoardStore | None = None):
         self.p = profile
         self.ledger = ledger
+        self.board_store = boards or BoardStore(None)
+        self.curated = [Board(b.name, b.ats, b.board) for b in profile.search.target_boards]
         self.today = today or date.today()
         self.client = client or anthropic.Anthropic()
         self.ats = AtsClient(
@@ -80,12 +86,22 @@ class Scout:
 
         @beta_tool
         def list_company_pm_titles(posting_url: str) -> str:
-            """List every product-manager title a company currently posts on its ATS, to tell whether it levels its PMs.
+            """List a company's PM titles (to tell whether it levels its PMs) and its fresh PM postings.
+
+            Use it on any company you discover through search: it returns every PM posting on that
+            company's board published inside the freshness window, so you see all its open roles,
+            not just the one search surfaced.
 
             Args:
                 posting_url: Any Greenhouse, Ashby or Lever posting URL from that company.
             """
             res = scout.ats.list_pm_titles(posting_url)
+            ref = parse_ats_url(posting_url)
+            if ref.board and ref.ats != "other" and "error" not in res:
+                sw = scout.p.search.sweep
+                hits, _ = scout.ats.sweep([Board(ref.board, ref.ats, ref.board)],
+                                          title_include=sw.title_include, title_exclude=sw.title_exclude)
+                res["fresh_pm_postings"] = [h.__dict__ for h in hits]
             scout.tool_calls.append({"tool": "list_company_pm_titles", "url": posting_url})
             return json.dumps(res)
 
@@ -179,6 +195,17 @@ class Scout:
     def run(self) -> RunResult:
         a = self.p.agent
         recent = self.ledger.recent(self.today, self.p.search.repeat_window_days)
+        sw = self.p.search.sweep
+        boards = self.board_store.boards(self.curated)
+        hits, sweep_errors = self.ats.sweep(
+            boards, title_include=sw.title_include, title_exclude=sw.title_exclude,
+            location_include=sw.location_include,
+        ) if boards else ([], [])
+        # Don't spend the agent's attention on roles it already sent.
+        hits = [h for h in hits if not self.ledger.was_seen(
+            h.company, h.title, self.today, self.p.search.repeat_window_days)]
+        log.info("Board sweep: %d boards, %d fresh PM postings, %d errors",
+                 len(boards), len(hits), len(sweep_errors))
         server_tools = [
             {
                 "type": "web_search_20260209",
@@ -204,7 +231,8 @@ class Scout:
             max_tokens=16000,  # per turn; keeps non-streaming requests under SDK timeouts
             max_iterations=a.max_iterations,
             system=build_system_prompt(self.p),
-            messages=[{"role": "user", "content": build_kickoff(self.p, self.today, recent)}],
+            messages=[{"role": "user", "content": build_kickoff(
+                self.p, self.today, recent, hits[: sw.max_candidates], len(boards))}],
             tools=[*server_tools, *self._tools()],
             output_config={"effort": a.effort},
             cache_control={"type": "ephemeral"},
@@ -214,12 +242,14 @@ class Scout:
         )
 
         usage: dict[str, int] = {}
+        logged: set[str] = set()
         last = None
         for message in runner:
             last = message
             _add_usage(usage, message.usage)
             for block in message.content:
-                if block.type == "server_tool_use":
+                if block.type == "server_tool_use" and block.id not in logged:
+                    logged.add(block.id)
                     q = block.input.get("query") or block.input.get("url")
                     log.info("%s: %s", block.name, q)
                     self.tool_calls.append({"tool": block.name, "input": q})
@@ -231,7 +261,11 @@ class Scout:
             log.warning("Run ended in a refusal: %s", getattr(last, "stop_details", None))
         if self.report is None:
             log.warning("Agent stopped (%s) without submitting a report.", stop)
-        return RunResult(self.report, self.verified, usage, self.tool_calls, stop, self.validation_notes)
+        learned = self.board_store.learn(list(self.verified.values()), self.curated, self.today)
+        if learned:
+            log.info("Learned %d new boards: %s", len(learned), ", ".join(b.name for b in learned))
+        return RunResult(self.report, self.verified, usage, self.tool_calls, stop, self.validation_notes,
+                         hits, sweep_errors, len(boards))
 
 
 def _key(url: str) -> str:

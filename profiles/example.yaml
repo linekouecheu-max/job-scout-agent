@@ -37,6 +37,21 @@ search:
   extra_sources:
     - "Built In"
     - "Wellfound"
+  title_families:                  # every run must search each of these
+    - "Staff Software Engineer"
+    - "Senior Staff Software Engineer"
+  # Board sweep: each run pulls every posting from these companies' public job
+  # boards and hands the fresh, title-matching ones to the agent. Find a company's
+  # board token in its job-posting URLs, e.g. job-boards.greenhouse.io/<token>/jobs/...
+  # Boards from roles the agent verifies are learned automatically (--boards file).
+  target_boards:
+    - {name: Stripe, ats: greenhouse, board: stripe}
+    - {name: Ramp, ats: ashby, board: ramp}
+    - {name: Spotify, ats: lever, board: spotify}
+  sweep:
+    title_include: 'software engineer'
+    title_exclude: 'intern|manager|new grad'
+    location_include: 'seattle|bellevue|remote|united states'
   query_guidance: |
     Search "Staff Software Engineer" and "Senior Staff Software Engineer" paired with
     (payments OR platform OR infrastructure), for (Seattle OR Bellevue OR remote).

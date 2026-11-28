@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -72,6 +73,26 @@ def _domain_stem(host: str) -> str | None:
     return bits[0] if bits else None
 
 
+@dataclass
+class Board:
+    """A company's public job board: Greenhouse board token, Ashby org, or Lever site."""
+
+    name: str
+    ats: str  # "greenhouse" | "ashby" | "lever"
+    board: str
+
+
+@dataclass
+class SweepHit:
+    company: str
+    title: str
+    location: str | None
+    workplace_type: str | None
+    url: str
+    first_published: str | None
+    days_since_posted: int | None
+
+
 # ---------------------------------------------------------------------------
 # Pay parsing
 # ---------------------------------------------------------------------------
@@ -107,6 +128,7 @@ class PostingCheck:
     url: str
     ats: str
     status: str  # "open" | "closed" | "unknown"
+    board: str | None = None  # board token / org slug the API answered for
     title: str | None = None
     company: str | None = None
     location: str | None = None
@@ -210,13 +232,12 @@ class AtsClient:
 
     def verify(self, url: str, board_hint: str | None = None) -> PostingCheck:
         ref = parse_ats_url(url, board_hint)
+        fetch = {"greenhouse": self._greenhouse, "ashby": self._ashby, "lever": self._lever}.get(ref.ats)
         try:
-            if ref.ats == "greenhouse" and ref.board and ref.job_id:
-                return self._greenhouse(url, ref)
-            if ref.ats == "ashby" and ref.board and ref.job_id:
-                return self._ashby(url, ref)
-            if ref.ats == "lever" and ref.board and ref.job_id:
-                return self._lever(url, ref)
+            if fetch and ref.board and ref.job_id:
+                check = fetch(url, ref)
+                check.board = ref.board
+                return check
         except httpx.HTTPError as e:
             return PostingCheck(url, ref.ats, "unknown", notes=[f"ATS API error: {e}"])
         return PostingCheck(
@@ -347,20 +368,102 @@ class AtsClient:
         )
         return _finish(check, _iso_to_dt(j.get("createdAt")), desc, **self._kw())
 
+    # -- board sweep ---------------------------------------------------------
+
+    def sweep(
+        self,
+        boards: list[Board],
+        *,
+        title_include: str,
+        title_exclude: str = "",
+        location_include: str = "",
+        workers: int = 12,
+    ) -> tuple[list[SweepHit], list[str]]:
+        """Pull every posting from each board and keep fresh ones whose title (and
+        optionally location) match. One request per board; no Claude calls."""
+        inc = re.compile(title_include, re.I)
+        exc = re.compile(title_exclude, re.I) if title_exclude else None
+        loc = re.compile(location_include, re.I) if location_include else None
+        hits: list[SweepHit] = []
+        errors: list[str] = []
+
+        def one(b: Board) -> list[SweepHit]:
+            out = []
+            for j in self._board_jobs(AtsRef(b.ats, b.board)):
+                if not inc.search(j["title"]) or (exc and exc.search(j["title"])):
+                    continue
+                where = " ".join(filter(None, [j["location"], j["workplace_type"]]))
+                if loc and not loc.search(where):
+                    continue
+                pub = j["published"]
+                days = (self.today.date() - pub.date()).days if pub else None
+                if days is not None and days > self.freshness_days:
+                    continue
+                out.append(SweepHit(
+                    company=b.name, title=j["title"].strip(), location=j["location"],
+                    workplace_type=j["workplace_type"], url=j["url"],
+                    first_published=pub.date().isoformat() if pub else None,
+                    days_since_posted=days,
+                ))
+            return out
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(one, b): b for b in boards}
+            for f in as_completed(futures):
+                b = futures[f]
+                try:
+                    hits.extend(f.result())
+                except Exception as e:  # one bad board shouldn't sink the sweep
+                    errors.append(f"{b.name} ({b.ats}/{b.board}): {e}")
+        # Many companies post one role per city; merge them into one candidate.
+        merged: dict[tuple[str, str], SweepHit] = {}
+        for h in hits:
+            key = (h.company.lower(), h.title.lower())
+            if key not in merged:
+                merged[key] = h
+            elif h.location and h.location not in (merged[key].location or ""):
+                merged[key].location = f"{merged[key].location}; {h.location}"
+        out = sorted(merged.values(), key=lambda h: (h.days_since_posted is None, h.days_since_posted or 0))
+        return out, errors
+
     # -- helpers ------------------------------------------------------------
 
-    def _all_titles(self, ref: AtsRef) -> list[str]:
+    def _board_jobs(self, ref: AtsRef) -> list[dict[str, Any]]:
+        """Every posting on a board, normalised to title/location/url/published."""
         if ref.ats == "greenhouse":
             r = self.http.get(f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs")
             r.raise_for_status()
-            return [j["title"] for j in r.json().get("jobs", [])]
+            return [{
+                "title": j.get("title") or "",
+                "location": (j.get("location") or {}).get("name"),
+                "workplace_type": None,
+                # Canonical hosted URL: parseable by verify_posting for every board.
+                "url": (f"https://job-boards.greenhouse.io/{ref.board}/jobs/{j['id']}"
+                        if j.get("id") else j.get("absolute_url") or ""),
+                "published": _iso_to_dt(j.get("first_published")) or _iso_to_dt(j.get("updated_at")),
+            } for j in r.json().get("jobs", [])]
         if ref.ats == "ashby":
-            return [j["title"] for j in self._ashby_board(ref.board).get("jobs", [])]
+            return [{
+                "title": j.get("title") or "",
+                "location": j.get("location"),
+                "workplace_type": j.get("workplaceType") or ("Remote" if j.get("isRemote") else None),
+                "url": j.get("jobUrl") or f"https://jobs.ashbyhq.com/{ref.board}/{j.get('id')}",
+                "published": _iso_to_dt(j.get("publishedAt")),
+            } for j in self._ashby_board(ref.board).get("jobs", []) if j.get("isListed", True)]
         if ref.ats == "lever":
             r = self.http.get(f"https://api.lever.co/v0/postings/{ref.board}", params={"mode": "json"})
             r.raise_for_status()
-            return [j["text"] for j in r.json()]
+            return [{
+                "title": j.get("text") or "",
+                "location": (j.get("categories") or {}).get("location"),
+                "workplace_type": j.get("workplaceType"),
+                "url": j.get("hostedUrl"),
+                "published": _iso_to_dt(j.get("createdAt")),
+            } for j in r.json()]
         return []
+
+    def _all_titles(self, ref: AtsRef) -> list[str]:
+        return [j["title"] for j in self._board_jobs(ref)]
 
     def _kw(self) -> dict[str, Any]:
         return dict(

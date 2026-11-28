@@ -30,13 +30,26 @@ what's the posted base range) shouldn't be left to model judgment, so it's done 
 
 | Step | Who does it |
 |---|---|
-| Discover roles across Greenhouse, Ashby, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
+| **Sweep target companies' job boards for postings from the last N days** | Code: one Greenhouse / Ashby / Lever API call per company, before Claude starts |
+| Discover more roles across Greenhouse, Ashby, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
 | Read careers pages, company mission, LinkedIn slug | Claude via `web_fetch` |
 | **Live? First published? Base range?** | `verify_posting` → Greenhouse / Ashby / Lever public APIs |
 | Does the company level its PMs? | `list_company_pm_titles` → same APIs |
 | Score and write up each pick | Claude, against the rubric in your profile |
 | **Reject picks that weren't verified open, are stale, underpaid, or already sent** | `submit_report` validator, which sends errors back to Claude to fix |
 | Render, email, open issue, remember what was sent | Plain Python |
+
+### Why a board sweep, not just search
+
+Search engines are slow to index new job postings and don't sort by date, so a
+search-only agent mostly finds roles that are weeks old. In the first live test, 47
+searches turned up nothing posted inside a 21-day window, while sweeping ~100 company
+boards directly found 50+ fresh PM postings in a few seconds, at no search cost.
+
+So each run starts by pulling every posting from your `target_boards` and handing the
+fresh, title- and location-matching ones to the agent as leads. Search still runs for
+companies you haven't listed, and every board behind a role the agent verifies is
+remembered in `boards.json`, so the sweep grows on its own.
 
 So the "live-posting rule" isn't just in the prompt: a report that includes a role whose
 ATS page wasn't confirmed open *in this run* gets bounced back to the agent.
@@ -48,6 +61,7 @@ job_scout/
   prompts.py  system prompt (stable → prompt-cached) + per-run kickoff
   schema.py   the structured report (pydantic)
   ledger.py   "already sent" memory, matched on company + title
+  boards.py   target boards + boards learned from verified roles
   render.py   Markdown + HTML email
   deliver.py  SMTP email, GitHub issue
   cli.py      job-scout run / job-scout verify
@@ -65,6 +79,12 @@ job-scout run --profile my-profile.local.yaml --ledger seen.json --dry-run
 `--dry-run` prints the report and writes `reports/<date>.md` plus a run log, without
 emailing or updating the ledger.
 
+See what the board sweep finds today, without calling Claude:
+
+```bash
+job-scout sweep --profile my-profile.local.yaml
+```
+
 Check a single posting without calling Claude:
 
 ```bash
@@ -77,7 +97,8 @@ Everything personal lives in one YAML file (see [`profiles/example.yaml`](profil
 
 - `candidate`: background, resume evidence to match against, known gaps, alumni keyword.
 - `search`: pay floor, freshness window, repeat window, required sources and how to
-  query each one. **These numbers are enforced in code.**
+  query each one, title families to cover, and `target_boards` for the sweep.
+  **The numbers are enforced in code.**
 - `policy`: hard filters, fit ranking, scoring rubric and watch-outs, in Markdown. This
   is the agent's judgment guide.
 - `agent`: model, effort, tool-use caps.
@@ -103,7 +124,8 @@ this package from GitHub on each run.
 5. Run it once by hand: Actions → Job scout → Run workflow (tick *dry run* first).
 
 Each run emails the report, opens an issue in the private repo (handy as a searchable
-history), and commits the updated `seen.json` plus a JSON run log to `reports/`.
+history), and commits the updated `seen.json`, any newly learned boards in `boards.json`,
+and a JSON run log to `reports/`.
 `GITHUB_TOKEN` is provided by Actions, so no personal access token is needed.
 
 Other SMTP providers work too: set `SMTP_HOST` / `SMTP_PORT` in the workflow.

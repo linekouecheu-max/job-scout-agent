@@ -29,6 +29,28 @@ class Source(BaseModel):
     how: str = Field(description="Queries / URLs the agent must use for this source.")
 
 
+class TargetBoard(BaseModel):
+    name: str
+    ats: str = Field(description="greenhouse | ashby | lever")
+    board: str = Field(description="Board token / org slug, e.g. 'stripe' in job-boards.greenhouse.io/stripe.")
+
+
+class Sweep(BaseModel):
+    """Board sweep: pull every posting from target companies' ATS boards each run.
+
+    Catches brand-new postings that search engines haven't surfaced yet, at no
+    search cost. Boards the agent discovers during runs are added automatically
+    (see --boards)."""
+
+    title_include: str = r"product manager|product lead"
+    title_exclude: str = (
+        r"associate|\bAPM\b|intern\b|director|group product|head of|\bVP\b|marketing|"
+        r"program manager|project manager"
+    )
+    location_include: str = Field("", description="Regex on location/workplace; empty keeps all.")
+    max_candidates: int = 40
+
+
 class Search(BaseModel):
     pay_floor_usd: int = 200_000
     freshness_days: int = 21
@@ -39,6 +61,12 @@ class Search(BaseModel):
     required_sources: list[Source]
     extra_sources: list[str] = []
     query_guidance: str = ""
+    title_families: list[str] = Field(
+        default_factory=list,
+        description="Title families every run must search, e.g. 'Staff Product Manager'.",
+    )
+    target_boards: list[TargetBoard] = []
+    sweep: Sweep = Sweep()
 
 
 class Policy(BaseModel):

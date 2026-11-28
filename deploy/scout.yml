@@ -15,7 +15,7 @@ on:
         default: false
 
 permissions:
-  contents: write   # commit seen.json and reports/
+  contents: write   # commit seen.json, boards.json and reports/
   issues: write     # open the report issue in this repo
 
 concurrency: job-scout
@@ -46,13 +46,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then FLAGS="--dry-run"; else FLAGS="--email --issue"; fi
-          job-scout run --profile profile.yaml --ledger seen.json --out reports $FLAGS
+          job-scout run --profile profile.yaml --ledger seen.json --boards boards.json --out reports $FLAGS
 
       - name: Save ledger and run log
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A seen.json reports 2>/dev/null || true
+          git add -A seen.json boards.json reports 2>/dev/null || true
           git commit -m "Scout run $(date -u +%F)" || echo "Nothing to commit"
           git push

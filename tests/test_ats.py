@@ -118,3 +118,41 @@ def test_list_pm_titles_detects_ladder():
         "https://job-boards.greenhouse.io/acme/jobs/1")
     assert res["pm_titles"] == ["Product Manager", "Senior Product Manager"]
     assert res["uses_leveled_pm_titles"] is True
+
+
+def test_sweep_filters_freshness_title_location_and_merges_cities():
+    from job_scout.ats import Board
+
+    gh = {"jobs": [
+        {"id": 1, "title": "Staff Product Manager, Billing", "location": {"name": "San Francisco, CA"},
+         "first_published": "2026-11-20T00:00:00Z"},
+        {"id": 2, "title": "Staff Product Manager, Billing", "location": {"name": "Remote - US"},
+         "first_published": "2026-11-20T00:00:00Z"},
+        {"id": 3, "title": "Staff Product Manager, Old", "location": {"name": "San Francisco"},
+         "first_published": "2026-09-01T00:00:00Z"},
+        {"id": 4, "title": "Associate Product Manager", "location": {"name": "San Francisco"},
+         "first_published": "2026-11-24T00:00:00Z"},
+        {"id": 5, "title": "Senior Product Manager", "location": {"name": "London"},
+         "first_published": "2026-11-24T00:00:00Z"},
+        {"id": 6, "title": "Software Engineer", "location": {"name": "San Francisco"},
+         "first_published": "2026-11-24T00:00:00Z"},
+    ]}
+    ashby = {"jobs": [{"id": "a1", "title": "Product Manager, Growth", "isListed": True, "location": "Remote",
+                       "workplaceType": "Remote", "publishedAt": "2026-11-24T00:00:00Z",
+                       "jobUrl": "https://jobs.ashbyhq.com/beta/a1"}]}
+
+    def handler(req: httpx.Request):
+        if "greenhouse" in req.url.host:
+            return httpx.Response(200, json=gh)
+        if "ashbyhq" in req.url.host:
+            return httpx.Response(200, json=ashby)
+        return httpx.Response(500)
+
+    hits, errors = _client(handler).sweep(
+        [Board("Acme", "greenhouse", "acme"), Board("Beta", "ashby", "beta"), Board("Gamma", "lever", "gamma")],
+        title_include="product manager", title_exclude="associate", location_include="san francisco|remote")
+    assert [(h.company, h.title) for h in hits] == [
+        ("Beta", "Product Manager, Growth"), ("Acme", "Staff Product Manager, Billing")]
+    assert hits[1].location == "San Francisco, CA; Remote - US"
+    assert hits[1].url == "https://job-boards.greenhouse.io/acme/jobs/1"
+    assert len(errors) == 1 and "Gamma" in errors[0]

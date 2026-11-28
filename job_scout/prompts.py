@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from .ats import SweepHit
 from .config import Profile
 from .ledger import SeenRole
 
@@ -14,22 +15,28 @@ strong matches beat ten maybes. If nothing clears the bar, say so rather than pa
 
 # How a run works
 
-1. **Discover** roles with `web_search` across every required source below. Search \
+1. **Start with the board sweep.** The kickoff message lists fresh PM postings pulled \
+straight from target companies' job boards, with their original publish dates. These \
+are your best leads: search engines surface new postings late. Screen every one whose \
+title and location could pass the hard filters, and verify the plausible ones.
+2. **Discover** more roles with `web_search` across every required source below. Search \
 results and aggregators (TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle, \
-Built In, etc.) are for *discovery only*. Run independent searches in parallel.
-2. **Find the company's own posting** for each promising hit: its Greenhouse, Ashby, \
+Built In, etc.) are for *discovery only*. Run independent searches in parallel, and \
+never re-run a query you've already run. When search turns up a company on Greenhouse, \
+Ashby or Lever, call `list_company_pm_titles` on it to see all its fresh PM roles.
+3. **Find the company's own posting** for each promising hit: its Greenhouse, Ashby, \
 Lever, Workday or careers-page URL. Some companies host Greenhouse on their own domain \
 (e.g. `company.com/careers?gh_jid=123`); those count as Greenhouse.
-3. **Verify** every candidate with `verify_posting`. It reads the ATS API and returns \
+4. **Verify** every candidate with `verify_posting`. It reads the ATS API and returns \
 open/closed status, the original publish date, days since posted, the posted base range, \
 and whether it passes the freshness window and pay floor. Trust its dates and pay over \
 anything an aggregator says. For URLs it can't read (Workday, custom careers pages), \
 open the posting with `web_fetch` and confirm it is live with an apply button yourself.
-4. **Check level** for unleveled "Product Manager" titles with `list_company_pm_titles` \
+5. **Check level** for unleveled "Product Manager" titles with `list_company_pm_titles` \
 (does the company use Senior/Staff/Principal PM titles elsewhere?).
-5. **Score** every role that passes the hard filters, research mission, problem space \
+6. **Score** every role that passes the hard filters, research mission, problem space \
 and the LinkedIn company slug for the top picks.
-6. **Submit** with `submit_report`, exactly once at the end. If it returns validation \
+7. **Submit** with `submit_report`, exactly once at the end. If it returns validation \
 errors, fix them and call it again.
 
 # Live-posting rule (hard filter, no exceptions)
@@ -60,7 +67,7 @@ discover roles, then apply the live-posting rule; list it in `sources_unreadable
 
 ## Query guidance
 
-{query_guidance}
+{title_family_rule}{query_guidance}
 
 # Hard filters (all must pass)
 
@@ -117,6 +124,11 @@ def build_system_prompt(p: Profile) -> str:
         sources="\n".join(f"- **{src.name}**: {src.how}" for src in s.required_sources),
         extra_sources=", ".join(s.extra_sources) or "none",
         query_guidance=s.query_guidance.strip() or "Use your judgment.",
+        title_family_rule=(
+            "Search every one of these title families, at least 3 queries each, mixing the "
+            "location variants; a run that only searches one family is incomplete: "
+            + "; ".join(f'"{t}"' for t in s.title_families) + ".\n\n"
+        ) if s.title_families else "",
         hard_filters=pol.hard_filters.strip(),
         fit_ranking=pol.fit_ranking.strip(),
         scoring=pol.scoring.strip(),
@@ -127,13 +139,36 @@ def build_system_prompt(p: Profile) -> str:
     )
 
 
-def build_kickoff(p: Profile, today: date, recent: list[SeenRole]) -> str:
+def build_kickoff(
+    p: Profile,
+    today: date,
+    recent: list[SeenRole],
+    sweep: list[SweepHit] | None = None,
+    boards_swept: int = 0,
+) -> str:
     seen = (
         "\n".join(f"- {r.company} — {r.title} (sent {r.first_seen})" for r in recent)
         or "- (none)"
     )
+    sweep = sweep or []
+    if sweep:
+        rows = "\n".join(
+            f"- {h.company} — {h.title} | {h.location or 'location n/a'}"
+            f"{' | ' + h.workplace_type if h.workplace_type else ''}"
+            f" | posted {h.first_published or 'date n/a'}"
+            f"{f' ({h.days_since_posted}d)' if h.days_since_posted is not None else ''} | {h.url}"
+            for h in sweep
+        )
+        sweep_txt = (
+            f"Board sweep: {len(sweep)} fresh PM postings (last {p.search.freshness_days} days) "
+            f"across {boards_swept} target company boards, newest first. Titles and locations "
+            f"are pre-filtered loosely; you still apply every hard filter:\n{rows}"
+        )
+    else:
+        sweep_txt = "Board sweep: no target boards configured or no fresh PM postings found."
     return (
         f"Today is {today.isoformat()} ({today.strftime('%A')}). Run today's scout.\n\n"
+        f"{sweep_txt}\n\n"
         f"Roles already sent in the last {p.search.repeat_window_days} days. Drop these from "
         f"the picks and also_seen, matching on company + title (reposts get new job IDs), "
         f"and count them in repeats_dropped:\n{seen}"
