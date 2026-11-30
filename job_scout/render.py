@@ -78,6 +78,11 @@ def to_markdown(r: Report, p: Profile, today: date, notes: list[str] | None = No
         out += [f"- {a.title} — {a.company} · {a.score}/100 · {a.reason_lower} · {a.ats_url}"
                 for a in r.also_seen]
         out.append("")
+    if r.near_misses:
+        out += ["## Near misses (just outside one filter, not on the shortlist)", ""]
+        out += [f"- {n.title} — {n.company} · {n.score}/100 · missed {n.missed_filter}: {n.detail} · "
+                f"{n.why_look} · {n.ats_url}" for n in r.near_misses]
+        out.append("")
     out += ["---", summary_line(r)]
     out += [f"_{n}_" for n in run_notes or []]
     if notes:
@@ -128,6 +133,14 @@ def to_html(r: Report, p: Profile, today: date, run_notes: list[str] | None = No
             f'<a href="{e(a.ats_url)}">link</a></li>' for a in r.also_seen
         )
         also = f'<h3 style="font-size:15px">Also seen, scored lower</h3><ul style="font-size:14px">{items}</ul>'
+    if r.near_misses:
+        items = "".join(
+            f'<li>{e(n.title)} — {e(n.company)} · {n.score}/100 · <b>missed {e(n.missed_filter)}</b>: '
+            f'{e(n.detail)}. {e(n.why_look)} · <a href="{e(n.ats_url)}">link</a></li>' for n in r.near_misses
+        )
+        also += ('<h3 style="font-size:15px">Near misses</h3><p style="font-size:13px;color:#555;margin:0">'
+                 'Just outside one filter, so not on the shortlist.</p>'
+                 f'<ul style="font-size:14px">{items}</ul>')
     return (
         '<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:680px;color:#111">'
         f'<h2 style="font-size:18px">{e(p.report_title)} — {today.isoformat()}</h2>'

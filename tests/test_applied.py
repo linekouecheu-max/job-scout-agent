@@ -146,3 +146,63 @@ def test_sync_uses_overlap_window_and_records_check(monkeypatch, tmp_path):
                                   lookback_days=120, today=TODAY)
     assert seen["since"] == date(2026, 11, 26)  # last check minus 2 days' overlap
     assert [a.company for a in added] == ["Figma"] and store.gmail_checked_through == "2026-11-30"
+
+
+# ------------------------------------------------------------------- near misses
+
+
+def _near(**kw):
+    from job_scout.schema import NearMissItem
+
+    base = dict(title="Senior Software Engineer, Growth", company="Instakart", score=76, missed_filter="pay",
+                detail="tops at $217K, $3K under", why_look="strong domain fit",
+                ats_url="https://job-boards.greenhouse.io/instakart/jobs/1")
+    base.update(kw)
+    return NearMissItem(**base)
+
+
+def _verified(scout, url, **kw):  # noqa: F811
+    from job_scout.agent import _key
+    from job_scout.ats import PostingCheck
+
+    scout.verified[_key(url)] = PostingCheck(url, "greenhouse", "open", **kw)
+
+
+def test_pay_near_miss_within_margin_accepted(scout):  # noqa: F811
+    cover(scout)  # example profile floor: $220K, margin 5% -> $209K
+    _verified(scout, "https://job-boards.greenhouse.io/instakart/jobs/1", base_max=217_000,
+              passes_pay_floor=False, within_freshness_window=True, days_since_posted=10)
+    assert scout.validate(Report(picks=[], near_misses=[_near()], summary=SUMMARY)) == []
+
+
+def test_near_miss_outside_margin_or_two_misses_rejected(scout):  # noqa: F811
+    cover(scout)
+    _verified(scout, "https://job-boards.greenhouse.io/instakart/jobs/1", base_max=200_000,
+              passes_pay_floor=False, within_freshness_window=False, days_since_posted=40)
+    problems = scout.validate(Report(picks=[], near_misses=[_near()], summary=SUMMARY))
+    assert any("not a pay near miss" in p for p in problems)
+    assert any("misses two filters" in p for p in problems)
+
+
+def test_freshness_near_miss_window(scout):  # noqa: F811
+    cover(scout)
+    url = "https://job-boards.greenhouse.io/instakart/jobs/2"
+    _verified(scout, url, base_max=260_000, passes_pay_floor=True, within_freshness_window=False,
+              days_since_posted=25)
+    ok = _near(missed_filter="freshness", detail="25 days old", ats_url=url)
+    assert scout.validate(Report(picks=[], near_misses=[ok], summary=SUMMARY)) == []
+    scout.verified[next(iter(k for k in scout.verified if k.endswith("/2")))].days_since_posted = 30
+    assert any("not a freshness near miss" in p for p in
+               scout.validate(Report(picks=[], near_misses=[ok], summary=SUMMARY)))
+
+
+def test_near_misses_render():
+    from job_scout import render
+    from job_scout.config import load_profile
+    from tests.test_agent import PROFILE
+
+    p = load_profile(PROFILE)
+    r = Report(picks=[], near_misses=[_near()], summary=SUMMARY)
+    md = render.to_markdown(r, p, TODAY)
+    assert "## Near misses" in md and "missed pay: tops at $217K, $3K under" in md
+    assert "Near misses</h3>" in render.to_html(r, p, TODAY)

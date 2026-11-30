@@ -183,7 +183,7 @@ def test_kickoff_lists_sweep_hits():
     hit = SweepHit("Acme", "Staff PM, Billing", "San Francisco", "Hybrid",
                    "https://job-boards.greenhouse.io/acme/jobs/1", "2026-11-20", 5)
     text = build_kickoff(p, TODAY, [], [hit], boards_swept=12)
-    assert "1 fresh PM postings" in text and "12 target company boards" in text
+    assert "1 PM postings" in text and "12 target company boards" in text and "near-miss candidates only" in text
     assert "Acme — Staff PM, Billing | San Francisco | Hybrid | posted 2026-11-20 (5d)" in text
 
 

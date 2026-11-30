@@ -377,6 +377,7 @@ class AtsClient:
         title_include: str,
         title_exclude: str = "",
         location_include: str = "",
+        max_age_days: int | None = None,
         workers: int = 12,
     ) -> tuple[list[SweepHit], list[str]]:
         """Pull every posting from each board and keep fresh ones whose title (and
@@ -397,7 +398,7 @@ class AtsClient:
                     continue
                 pub = j["published"]
                 days = (self.today.date() - pub.date()).days if pub else None
-                if days is not None and days > self.freshness_days:
+                if days is not None and days > (max_age_days or self.freshness_days):
                     continue
                 out.append(SweepHit(
                     company=b.name, title=j["title"].strip(), location=j["location"],

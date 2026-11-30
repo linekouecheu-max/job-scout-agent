@@ -45,6 +45,17 @@ class AlsoSeen(_Strict):
     ats_url: str
 
 
+class NearMissItem(_Strict):
+    title: str
+    company: str
+    score: int = Field(ge=0, le=100, description="What it would score if it passed the missed filter.")
+    missed_filter: Literal["pay", "freshness"]
+    detail: str = Field(description="By how much, e.g. 'base tops at $199.5K, $500 under the floor' "
+                        "or 'posted 24 days ago, 3 past the window'.")
+    why_look: str = Field(description="One line on why it's still worth a look.")
+    ats_url: str
+
+
 class RunSummary(_Strict):
     roles_screened: int
     roles_passed_hard_filters: int
@@ -61,4 +72,5 @@ class RunSummary(_Strict):
 class Report(_Strict):
     picks: list[Pick]
     also_seen: list[AlsoSeen] = []
+    near_misses: list[NearMissItem] = []
     summary: RunSummary

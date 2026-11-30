@@ -92,7 +92,7 @@ def _run(args: argparse.Namespace) -> int:
         logging.info("Email sent.")
     if args.issue:
         logging.info("Issue: %s", deliver.open_issue(subject, md))
-    for x in report.picks + report.also_seen:
+    for x in [*report.picks, *report.also_seen, *report.near_misses]:
         ledger.add(x.company, x.title, x.ats_url, today, x.score)
     ledger.save()
     return 0

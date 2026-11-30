@@ -63,6 +63,16 @@ class Sweep(BaseModel):
     max_candidates: int = 40
 
 
+class NearMiss(BaseModel):
+    """Roles that pass every hard filter but one, and miss that one by a small margin.
+    Shown in their own section, never as picks."""
+
+    enabled: bool = True
+    pay_margin_pct: float = Field(5.0, description="Base range topping out within this % below the floor.")
+    freshness_extra_days: int = Field(7, description="Posted up to this many days past the freshness window.")
+    max_items: int = 5
+
+
 class Search(BaseModel):
     pay_floor_usd: int = 200_000
     freshness_days: int = 21
@@ -92,6 +102,7 @@ class Search(BaseModel):
             return self.min_web_searches
         return 3 * len(self.title_families) + len(self.required_sources)
     sweep: Sweep = Sweep()
+    near_miss: NearMiss = NearMiss()
 
 
 class Policy(BaseModel):

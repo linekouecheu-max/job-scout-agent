@@ -19,7 +19,7 @@ from .boards import BoardStore
 from .config import Profile
 from .ledger import Ledger
 from .prompts import build_kickoff, build_system_prompt
-from .schema import AlsoSeen, Pick, Report, RunSummary
+from .schema import AlsoSeen, NearMissItem, Pick, Report, RunSummary
 
 log = logging.getLogger("job_scout")
 
@@ -128,15 +128,17 @@ class Scout:
             return "recorded"
 
         @beta_tool
-        def submit_report(picks: list[Pick], also_seen: list[AlsoSeen], summary: RunSummary) -> str:
+        def submit_report(picks: list[Pick], also_seen: list[AlsoSeen], summary: RunSummary,
+                          near_misses: list[NearMissItem] | None = None) -> str:
             """Submit the final ranked report. Call exactly once, at the end of the run.
 
             Args:
                 picks: Top picks in score order (highest first).
                 also_seen: Other roles that passed the hard filters but scored lower.
                 summary: Screening counts and source coverage.
+                near_misses: Roles that pass every hard filter except pay or freshness, missed by a small margin.
             """
-            report = Report(picks=picks, also_seen=also_seen, summary=summary)
+            report = Report(picks=picks, also_seen=also_seen, near_misses=near_misses or [], summary=summary)
             problems = scout.validate(report)
             if problems and scout.rejections < MAX_REPORT_REJECTIONS:
                 scout.rejections += 1
@@ -180,6 +182,38 @@ class Scout:
             out.append(f"{label}: watch_out is required for {item.title_type} titles.")
         return out
 
+    def _near_miss_problems(self, item: NearMissItem) -> list[str]:
+        """A near miss must be live and fail exactly the filter it names, within the margin."""
+        s, nm = self.p.search, self.p.search.near_miss
+        label = f"{item.company} — {item.title} (near miss)"
+        check = self.verified.get(_key(item.ats_url))
+        if check is None or check.status != "open":
+            return [f"{label}: {item.ats_url} was not verified open in this run."]
+        out: list[str] = []
+        if (app := self.applied.applied_to(item.company, item.title)) is not None:
+            out.append(f"{label}: you already applied to this role on {app.applied_on}; drop it.")
+        if self.ledger.was_seen(item.company, item.title, self.today, s.repeat_window_days):
+            out.append(f"{label}: already sent in the last {s.repeat_window_days} days.")
+        if check.ats == "other":
+            return out  # facts come from web_fetch; trust the agent's reading
+        floor = s.pay_floor_usd
+        pay_low = floor * (1 - nm.pay_margin_pct / 100)
+        days = check.days_since_posted
+        if item.missed_filter == "pay":
+            if check.base_max is None or not pay_low <= check.base_max < floor:
+                out.append(f"{label}: not a pay near miss; posted top is "
+                           f"{'not listed' if check.base_max is None else f'${check.base_max:,}'} "
+                           f"(near misses top out between ${pay_low:,.0f} and ${floor:,}).")
+            if check.within_freshness_window is False:
+                out.append(f"{label}: also past the freshness window, so it misses two filters.")
+        else:
+            if days is None or not s.freshness_days < days <= s.freshness_days + nm.freshness_extra_days:
+                out.append(f"{label}: not a freshness near miss ({days} days old; near misses are "
+                           f"{s.freshness_days + 1}-{s.freshness_days + nm.freshness_extra_days} days).")
+            if check.passes_pay_floor is False:
+                out.append(f"{label}: also under the pay floor, so it misses two filters.")
+        return out
+
     def _search_problems(self) -> list[str]:
         """The search-coverage rules from the profile, checked against what actually ran."""
         s = self.p.search
@@ -221,6 +255,12 @@ class Scout:
     def validate(self, r: Report) -> list[str]:
         problems = [p for item in [*r.picks, *r.also_seen] for p in self._pick_problems(item)]
         problems += self._search_problems()
+        nm = self.p.search.near_miss
+        if r.near_misses and not nm.enabled:
+            problems.append("Near misses are turned off in this profile; leave near_misses empty.")
+        elif len(r.near_misses) > nm.max_items:
+            problems.append(f"At most {nm.max_items} near misses.")
+        problems += [p for item in r.near_misses for p in self._near_miss_problems(item)]
         low = [x for x in r.picks if x.score < self.p.search.min_pick_score]
         for x in low:
             problems.append(f"{x.company} — {x.title}: scores {x.score}, below the {self.p.search.min_pick_score} "
@@ -252,7 +292,8 @@ class Scout:
         picks = sorted([x for x in r.picks if ok(x) and x.score >= self.p.search.min_pick_score],
                        key=lambda x: -x.score)[: self.p.search.max_picks]
         also = [x for x in r.also_seen if ok(x)][: self.p.search.max_also_seen]
-        return Report(picks=picks, also_seen=also, summary=r.summary)
+        near = [x for x in r.near_misses if not self._near_miss_problems(x)][: self.p.search.near_miss.max_items]
+        return Report(picks=picks, also_seen=also, near_misses=near, summary=r.summary)
 
     # -------------------------------------------------------------------- run
 
@@ -261,9 +302,11 @@ class Scout:
         recent = self.ledger.recent(self.today, self.p.search.repeat_window_days)
         sw = self.p.search.sweep
         boards = self.board_store.boards(self.curated)
+        nm = self.p.search.near_miss
+        max_age = self.p.search.freshness_days + (nm.freshness_extra_days if nm.enabled else 0)
         hits, sweep_errors = self.ats.sweep(
             boards, title_include=sw.title_include, title_exclude=sw.title_exclude,
-            location_include=sw.location_include,
+            location_include=sw.location_include, max_age_days=max_age,
         ) if boards else ([], [])
         # Don't spend the agent's attention on roles it already sent.
         hits = [h for h in hits if not self.ledger.was_seen(

@@ -99,6 +99,10 @@ Resume evidence to match against:
 Known gaps to weigh honestly:
 {gaps}
 
+# Near misses
+
+{near_miss_rule}
+
 # Report fields
 
 - Up to {max_picks} picks in score order{min_score_rule}; up to {max_also_seen} more \
@@ -120,6 +124,16 @@ def build_system_prompt(p: Profile) -> str:
         home_base=c.home_base,
         max_picks=s.max_picks,
         max_also_seen=s.max_also_seen,
+        near_miss_rule=(
+            f"Some roles pass every hard filter except one and miss it narrowly. List up to "
+            f"{s.near_miss.max_items} in `near_misses` (never in picks or also_seen) when they would "
+            f"otherwise score 70+: (a) pay: the top of the posted base range is within "
+            f"{s.near_miss.pay_margin_pct:g}% under ${s.pay_floor_usd:,} (from "
+            f"${s.pay_floor_usd * (1 - s.near_miss.pay_margin_pct / 100):,.0f}); (b) freshness: posted "
+            f"{s.freshness_days + 1}-{s.freshness_days + s.near_miss.freshness_extra_days} days ago. "
+            f"A role that misses two filters, or misses by more, is not a near miss. Verify each one "
+            f"like any other role; say exactly how much it missed by."
+        ) if s.near_miss.enabled else "Near misses are off: leave `near_misses` empty.",
         min_score_rule=(
             f", each scoring at least {s.min_pick_score}. The goal is a shortlist worth applying "
             f"to: if nothing reaches {s.min_pick_score}, leave picks empty rather than padding with "
@@ -168,7 +182,8 @@ def build_kickoff(
             for h in sweep
         )
         sweep_txt = (
-            f"Board sweep: {len(sweep)} fresh PM postings (last {p.search.freshness_days} days) "
+            f"Board sweep: {len(sweep)} PM postings (postings older than {p.search.freshness_days} "
+            f"days are near-miss candidates only) "
             f"across {boards_swept} target company boards, newest first. Titles and locations "
             f"are pre-filtered loosely; you still apply every hard filter:\n{rows}"
         )

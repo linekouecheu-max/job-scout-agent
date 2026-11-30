@@ -88,6 +88,10 @@ The goal is a shortlist you'd actually apply to, so two rules sit on top of the 
   extracts the company and title. Those roles are dropped for good, even when reposted
   under a new job ID. Other roles at the same company still show, flagged "You applied to
   … here". Record anything else with `job-scout mark-applied`.
+- **Near misses get their own section.** A role that passes every filter except one and
+  misses it narrowly (base range within 5% under the floor, or posted up to 7 days past
+  the window) is listed under "Near misses" with exactly how much it missed by. It never
+  joins the shortlist, and code checks that it really misses only that one filter.
 
 ## Quick start (local)
 
