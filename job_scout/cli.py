@@ -14,7 +14,10 @@ from .config import load_profile
 
 def _run(args: argparse.Namespace) -> int:
     from . import deliver, render
+    import os
+
     from .agent import Scout
+    from .applied import AppliedStore
     from .boards import BoardStore
     from .ledger import Ledger
 
@@ -24,8 +27,36 @@ def _run(args: argparse.Namespace) -> int:
     today = date.fromisoformat(args.date) if args.date else date.today()
     ledger = Ledger(Path(args.ledger) if args.ledger else None)
     boards = BoardStore(Path(args.boards) if args.boards else None)
+    applied = AppliedStore(Path(args.applied) if args.applied else None)
+    run_notes: list[str] = []
 
-    result = Scout(profile, ledger, today=today, boards=boards).run()
+    if profile.applications.gmail and not args.no_gmail:
+        # Never let a mailbox problem stop the scout: report it and carry on.
+        try:
+            import anthropic
+
+            from .gmail import sync_from_gmail
+
+            new = sync_from_gmail(
+                applied, anthropic.Anthropic(),
+                user=os.environ.get("IMAP_USER") or os.environ["SMTP_USER"],
+                password=os.environ.get("IMAP_PASSWORD") or os.environ["SMTP_PASSWORD"],
+                model=profile.applications.extractor_model,
+                lookback_days=profile.applications.lookback_days, today=today,
+            )
+            applied.save()
+            if new:
+                run_notes.append("New applications found in Gmail: " + "; ".join(
+                    f"{a.company} — {a.title or 'title not in email'}" for a in new) + ".")
+            logging.info("Gmail: %d new applications, %d on record", len(new), len(applied.apps))
+        except Exception as e:  # noqa: BLE001
+            logging.warning("Gmail check failed: %s", e)
+            run_notes.append(f"Gmail check failed ({type(e).__name__}); used the {len(applied.apps)} "
+                             "applications already on record.")
+    if applied.apps:
+        run_notes.append(f"Excluding {sum(1 for a in applied.apps if a.title)} roles you've applied to.")
+
+    result = Scout(profile, ledger, today=today, boards=boards, applied=applied).run()
     logging.info("usage: %s", json.dumps(result.usage))
     # Boards are learned even on dry runs and failed runs: they only widen future sweeps.
     boards.save()
@@ -40,6 +71,7 @@ def _run(args: argparse.Namespace) -> int:
         "validation_notes": result.validation_notes,
         "sweep": {"boards": result.boards_swept, "errors": result.sweep_errors,
                   "hits": [h.__dict__ for h in result.sweep_hits]},
+        "run_notes": run_notes,
         "report": result.report.model_dump() if result.report else None,
     }, indent=2, default=str))
 
@@ -48,7 +80,7 @@ def _run(args: argparse.Namespace) -> int:
         return 1
 
     report = result.report
-    md = render.to_markdown(report, profile, today, result.validation_notes)
+    md = render.to_markdown(report, profile, today, result.validation_notes, run_notes)
     (out_dir / f"{today.isoformat()}.md").write_text(md)
     print(md)
 
@@ -56,7 +88,7 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     subject = render.subject(report, profile, today)
     if args.email:
-        deliver.send_email(subject, md, render.to_html(report, profile, today))
+        deliver.send_email(subject, md, render.to_html(report, profile, today, run_notes))
         logging.info("Email sent.")
     if args.issue:
         logging.info("Issue: %s", deliver.open_issue(subject, md))
@@ -71,6 +103,16 @@ def _verify(args: argparse.Namespace) -> int:
 
     client = AtsClient(freshness_days=args.freshness_days, pay_floor=args.pay_floor, excerpt_chars=400)
     print(json.dumps(client.verify(args.url, args.board).to_dict(), indent=2))
+    return 0
+
+
+def _mark_applied(args: argparse.Namespace) -> int:
+    from .applied import Application, AppliedStore
+
+    store = AppliedStore(Path(args.applied))
+    app = Application(args.company, args.title, args.on or date.today().isoformat(), "manual", args.url)
+    print(("Recorded: " if store.add(app) else "Already recorded: ") + f"{app.company} — {app.title or '(company only)'}")
+    store.save()
     return 0
 
 
@@ -102,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--profile", required=True, help="Path to your profile YAML.")
     r.add_argument("--ledger", help="JSON file of roles already sent (created if missing).")
     r.add_argument("--boards", help="JSON file of company boards the agent discovered (created if missing).")
+    r.add_argument("--applied", help="JSON file of roles you've applied to (created if missing).")
+    r.add_argument("--no-gmail", action="store_true", help="Skip the Gmail application check this run.")
     r.add_argument("--out", default="reports", help="Directory for the report and run log.")
     r.add_argument("--email", action="store_true", help="Send the report by email (SMTP_* env vars).")
     r.add_argument("--issue", action="store_true", help="Open a GitHub issue (GITHUB_TOKEN, ISSUE_REPO).")
@@ -116,6 +160,14 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--freshness-days", type=int, default=21)
     v.add_argument("--pay-floor", type=int, default=200_000)
     v.set_defaults(func=_verify)
+
+    m = sub.add_parser("mark-applied", help="Record a role you applied to (never suggested again).")
+    m.add_argument("--applied", required=True, help="Applied-roles JSON file.")
+    m.add_argument("company")
+    m.add_argument("title", nargs="?", help="Job title; omit to only flag the company.")
+    m.add_argument("--on", help="Date applied, YYYY-MM-DD (default today).")
+    m.add_argument("--url")
+    m.set_defaults(func=_mark_applied)
 
     s = sub.add_parser("sweep", help="Sweep the profile's target boards for fresh PM postings (no Claude call).")
     s.add_argument("--profile", required=True)

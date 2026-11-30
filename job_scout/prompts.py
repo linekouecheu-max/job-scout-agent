@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from .applied import Application
 from .ats import SweepHit
 from .config import Profile
 from .ledger import SeenRole
@@ -100,8 +101,8 @@ Known gaps to weigh honestly:
 
 # Report fields
 
-- Up to {max_picks} picks in score order; up to {max_also_seen} more passing roles in \
-`also_seen` with the main reason each scored lower.
+- Up to {max_picks} picks in score order{min_score_rule}; up to {max_also_seen} more \
+passing roles in `also_seen` with the main reason each scored lower.
 - `mission`: one sentence from the company's own site. `problem_space`: 1-2 sentences \
 from the posting on the user/business problem, the surface it owns and the metric it moves.
 - `linkedin_company_slug`: find via web search ("<company> linkedin company"); leave null \
@@ -119,6 +120,11 @@ def build_system_prompt(p: Profile) -> str:
         home_base=c.home_base,
         max_picks=s.max_picks,
         max_also_seen=s.max_also_seen,
+        min_score_rule=(
+            f", each scoring at least {s.min_pick_score}. The goal is a shortlist worth applying "
+            f"to: if nothing reaches {s.min_pick_score}, leave picks empty rather than padding with "
+            f"stretches"
+        ) if s.min_pick_score else "",
         freshness_days=s.freshness_days,
         preferred_days=s.preferred_freshness_days,
         pay_floor=s.pay_floor_usd,
@@ -146,6 +152,7 @@ def build_kickoff(
     recent: list[SeenRole],
     sweep: list[SweepHit] | None = None,
     boards_swept: int = 0,
+    applied: list[Application] | None = None,
 ) -> str:
     seen = (
         "\n".join(f"- {r.company} — {r.title} (sent {r.first_seen})" for r in recent)
@@ -167,9 +174,20 @@ def build_kickoff(
         )
     else:
         sweep_txt = "Board sweep: no target boards configured or no fresh PM postings found."
+    applied = applied or []
+    if applied:
+        rows = "\n".join(f"- {a.company} — {a.title or '(title unknown)'} (applied {a.applied_on})"
+                          for a in applied)
+        applied_txt = (
+            f"Roles {p.candidate.name} has already applied to. Never include these roles (match on "
+            f"company + title; reposts get new IDs). Other roles at the same companies are fine; "
+            f"the report flags them automatically:\n{rows}\n\n"
+        )
+    else:
+        applied_txt = ""
     return (
         f"Today is {today.isoformat()} ({today.strftime('%A')}). Run today's scout.\n\n"
-        f"{sweep_txt}\n\n"
+        f"{sweep_txt}\n\n{applied_txt}"
         f"Roles already sent in the last {p.search.repeat_window_days} days. Drop these from "
         f"the picks and also_seen, matching on company + title (reposts get new job IDs), "
         f"and count them in repeats_dropped:\n{seen}"

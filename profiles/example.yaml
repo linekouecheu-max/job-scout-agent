@@ -24,6 +24,7 @@ search:
   preferred_freshness_days: 7
   repeat_window_days: 21           # don't resend roles sent within this window
   max_picks: 3
+  min_pick_score: 0                # e.g. 80: only roles worth applying to become picks
   max_also_seen: 5
   required_sources:
     - name: Greenhouse
@@ -72,6 +73,13 @@ policy:
     below 70 Stretch.
   watch_outs: |
     Flag 4+ days on-site and roles where comp isn't posted.
+
+# Roles you've applied to are never suggested again. With gmail: true, each run reads
+# application emails ("Thanks for applying...") read-only via IMAP, using IMAP_USER /
+# IMAP_PASSWORD or else SMTP_USER / SMTP_PASSWORD. Add roles by hand with
+# `job-scout mark-applied --applied applied.json "Company" "Title"`.
+applications:
+  gmail: false
 
 agent:
   model: claude-sonnet-5-5

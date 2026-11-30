@@ -38,6 +38,7 @@ what's the posted base range) shouldn't be left to model judgment, so it's done 
 | Score and write up each pick | Claude, against the rubric in your profile |
 | **Reject picks that weren't verified open, are stale, underpaid, or already sent** | `submit_report` validator, which sends errors back to Claude to fix |
 | **Reject reports from runs that skipped searching** (too few searches, a title family or required source missing) | Same validator, checked against the searches that actually ran |
+| **Never re-suggest roles you've applied to** | Code: reads application emails from Gmail (read-only IMAP); Claude Haiku extracts company + title |
 | Render, email, open issue, remember what was sent | Plain Python |
 
 ### Why a board sweep, not just search
@@ -66,11 +67,27 @@ job_scout/
   prompts.py  system prompt (stable → prompt-cached) + per-run kickoff
   schema.py   the structured report (pydantic)
   ledger.py   "already sent" memory, matched on company + title
+  applied.py  roles you've applied to; title matching
+  gmail.py    read-only IMAP search + Haiku extraction of application emails
   boards.py   target boards + boards learned from verified roles
   render.py   Markdown + HTML email
   deliver.py  SMTP email, GitHub issue
   cli.py      job-scout run / job-scout verify
 ```
+
+### Only roles worth applying to
+
+The goal is a shortlist you'd actually apply to, so two rules sit on top of the scoring:
+
+- **A score bar** (`min_pick_score`, e.g. 80). Lower-scoring roles that pass the hard
+  filters are listed under "Also seen", never padded into the picks. An empty shortlist
+  is a valid result.
+- **Roles you've applied to never come back.** With `applications.gmail: true`, each run
+  reads application emails ("Thanks for applying…", status updates, rejections) from your
+  Gmail through IMAP, read-only (nothing is marked read or moved), and Claude Haiku
+  extracts the company and title. Those roles are dropped for good, even when reposted
+  under a new job ID. Other roles at the same company still show, flagged "You applied to
+  … here". Record anything else with `job-scout mark-applied`.
 
 ## Quick start (local)
 
@@ -88,6 +105,12 @@ See what the board sweep finds today, without calling Claude:
 
 ```bash
 job-scout sweep --profile my-profile.local.yaml
+```
+
+Record a role you applied to outside email:
+
+```bash
+job-scout mark-applied --applied applied.json "Acme" "Staff Product Manager, Growth"
 ```
 
 Check a single posting without calling Claude:
@@ -130,7 +153,9 @@ this package from GitHub on each run.
 
 Each run emails the report, opens an issue in the private repo (handy as a searchable
 history), and commits the updated `seen.json`, any newly learned boards in `boards.json`,
-and a JSON run log to `reports/`.
+the list of roles you've applied to in `applied.json`, and a JSON run log to `reports/`.
+If you apply from a different Gmail account than the one that sends reports, add
+`IMAP_USER` / `IMAP_PASSWORD` secrets for it (an app password, like `SMTP_PASSWORD`).
 `GITHUB_TOKEN` is provided by Actions, so no personal access token is needed.
 
 Other SMTP providers work too: set `SMTP_HOST` / `SMTP_PORT` in the workflow.

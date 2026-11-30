@@ -69,6 +69,9 @@ class Search(BaseModel):
     preferred_freshness_days: int = 7
     repeat_window_days: int = 21
     max_picks: int = 3
+    min_pick_score: int = Field(
+        0, description="A pick must score at least this; lower-scoring roles go to also_seen. "
+        "If none qualify, the report has no picks rather than padding with stretches.")
     max_also_seen: int = 5
     required_sources: list[Source]
     extra_sources: list[str] = []
@@ -98,6 +101,15 @@ class Policy(BaseModel):
     watch_outs: str = ""
 
 
+class Applications(BaseModel):
+    """Roles you've applied to are never suggested again. Read from Gmail if enabled."""
+
+    gmail: bool = Field(False, description="Read application emails via IMAP (IMAP_USER / IMAP_PASSWORD, "
+                        "falling back to SMTP_USER / SMTP_PASSWORD).")
+    lookback_days: int = 120
+    extractor_model: str = "claude-haiku-5-5"
+
+
 class AgentSettings(BaseModel):
     model: str = "claude-sonnet-5-5"
     effort: str = "medium"
@@ -116,6 +128,7 @@ class Profile(BaseModel):
     search: Search
     policy: Policy
     agent: AgentSettings = AgentSettings()
+    applications: Applications = Applications()
     report_title: str = "Job Scout"
 
 

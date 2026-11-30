@@ -49,11 +49,13 @@ def summary_line(r: Report) -> str:
     return " ".join(parts)
 
 
-def to_markdown(r: Report, p: Profile, today: date, notes: list[str] | None = None) -> str:
+def to_markdown(r: Report, p: Profile, today: date, notes: list[str] | None = None,
+                run_notes: list[str] | None = None) -> str:
     school = p.candidate.school_keyword
     out = [f"# {p.report_title} — {today.isoformat()}", ""]
     if not r.picks:
-        out += ["No roles cleared the bar today.", ""]
+        bar = f" (score {p.search.min_pick_score}+)" if p.search.min_pick_score else ""
+        out += [f"No new roles cleared the bar today{bar}.", ""]
     for i, x in enumerate(r.picks, 1):
         conn, alumni = network_links(x.company, x.linkedin_company_slug, school)
         net = f"[connections]({conn})" + (f" · [{school} alumni]({alumni})" if alumni else "")
@@ -77,13 +79,14 @@ def to_markdown(r: Report, p: Profile, today: date, notes: list[str] | None = No
                 for a in r.also_seen]
         out.append("")
     out += ["---", summary_line(r)]
+    out += [f"_{n}_" for n in run_notes or []]
     if notes:
         out += ["", "<details><summary>Validation notes</summary>", ""]
         out += [f"- {n}" for n in notes] + ["", "</details>"]
     return "\n".join(out) + "\n"
 
 
-def to_html(r: Report, p: Profile, today: date) -> str:
+def to_html(r: Report, p: Profile, today: date, run_notes: list[str] | None = None) -> str:
     e = html.escape
     school = p.candidate.school_keyword
     cards = []
@@ -130,7 +133,8 @@ def to_html(r: Report, p: Profile, today: date) -> str:
         f'<h2 style="font-size:18px">{e(p.report_title)} — {today.isoformat()}</h2>'
         + "".join(cards) + also
         + f'<p style="color:#555;font-size:13px;border-top:1px solid #eee;padding-top:10px">{e(summary_line(r))}</p>'
-        "</div>"
+        + "".join(f'<p style="color:#777;font-size:12px;margin:4px 0">{e(n)}</p>' for n in run_notes or [])
+        + "</div>"
     )
 
 

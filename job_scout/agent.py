@@ -13,6 +13,7 @@ import anthropic
 from anthropic import beta_tool
 from anthropic.lib.tools import ToolError
 
+from .applied import AppliedStore, company_note
 from .ats import AtsClient, Board, PostingCheck, SweepHit, parse_ats_url
 from .boards import BoardStore
 from .config import Profile
@@ -41,10 +42,12 @@ class RunResult:
 
 class Scout:
     def __init__(self, profile: Profile, ledger: Ledger, today: date | None = None,
-                 client: anthropic.Anthropic | None = None, boards: BoardStore | None = None):
+                 client: anthropic.Anthropic | None = None, boards: BoardStore | None = None,
+                 applied: AppliedStore | None = None):
         self.p = profile
         self.ledger = ledger
         self.board_store = boards or BoardStore(None)
+        self.applied = applied or AppliedStore(None)
         self.curated = [Board(b.name, b.ats, b.board) for b in profile.search.target_boards]
         self.today = today or date.today()
         self.client = client or anthropic.Anthropic()
@@ -142,6 +145,7 @@ class Scout:
             if problems:
                 scout.validation_notes = problems
                 report = scout.drop_invalid(report)
+            scout.annotate_applied_companies(report)
             scout.report = report
             scout.tool_calls.append({"tool": "submit_report", "picks": len(report.picks)})
             return "Report accepted. You're done; reply with one short line."
@@ -168,6 +172,8 @@ class Scout:
             if (check.base_max is None and isinstance(item, Pick)
                     and item.title_type != "staff"):
                 out.append(f"{label}: {item.title_type} titles need a posted base range.")
+        if (app := self.applied.applied_to(item.company, item.title)) is not None:
+            out.append(f"{label}: you already applied to this role on {app.applied_on}; drop it.")
         if self.ledger.was_seen(item.company, item.title, self.today, s.repeat_window_days):
             out.append(f"{label}: already sent in the last {s.repeat_window_days} days.")
         if isinstance(item, Pick) and item.title_type in ("unleveled", "senior") and not item.watch_out:
@@ -215,6 +221,10 @@ class Scout:
     def validate(self, r: Report) -> list[str]:
         problems = [p for item in [*r.picks, *r.also_seen] for p in self._pick_problems(item)]
         problems += self._search_problems()
+        low = [x for x in r.picks if x.score < self.p.search.min_pick_score]
+        for x in low:
+            problems.append(f"{x.company} — {x.title}: scores {x.score}, below the {self.p.search.min_pick_score} "
+                            "needed for a pick; move it to also_seen (an empty picks list is fine).")
         if len(r.picks) > self.p.search.max_picks:
             problems.append(f"At most {self.p.search.max_picks} picks.")
         scores = [x.score for x in r.picks]
@@ -222,12 +232,25 @@ class Scout:
             problems.append("Picks must be in score order, highest first.")
         return problems
 
+    def annotate_applied_companies(self, r: Report) -> None:
+        """Flag picks at companies you've applied to (other roles there are still shown)."""
+        for x in r.picks:
+            apps = self.applied.at_company(x.company)
+            if apps:
+                note = company_note(apps)
+                x.watch_out = f"{note}; {x.watch_out}" if x.watch_out else note
+        for a in r.also_seen:
+            apps = self.applied.at_company(a.company)
+            if apps:
+                a.reason_lower = f"{a.reason_lower} ({company_note(apps)})"
+
     def drop_invalid(self, r: Report) -> Report:
         """Last resort after repeated rejections: remove items that still break the rules."""
         def ok(item: Pick | AlsoSeen) -> bool:
             # Missing watch-out is cosmetic; the renderer adds a default.
             return not [p for p in self._pick_problems(item) if "watch_out" not in p]
-        picks = sorted([x for x in r.picks if ok(x)], key=lambda x: -x.score)[: self.p.search.max_picks]
+        picks = sorted([x for x in r.picks if ok(x) and x.score >= self.p.search.min_pick_score],
+                       key=lambda x: -x.score)[: self.p.search.max_picks]
         also = [x for x in r.also_seen if ok(x)][: self.p.search.max_also_seen]
         return Report(picks=picks, also_seen=also, summary=r.summary)
 
@@ -244,7 +267,8 @@ class Scout:
         ) if boards else ([], [])
         # Don't spend the agent's attention on roles it already sent.
         hits = [h for h in hits if not self.ledger.was_seen(
-            h.company, h.title, self.today, self.p.search.repeat_window_days)]
+            h.company, h.title, self.today, self.p.search.repeat_window_days)
+            and self.applied.applied_to(h.company, h.title) is None]
         log.info("Board sweep: %d boards, %d fresh PM postings, %d errors",
                  len(boards), len(hits), len(sweep_errors))
         server_tools = [
@@ -273,7 +297,7 @@ class Scout:
             max_iterations=a.max_iterations,
             system=build_system_prompt(self.p),
             messages=[{"role": "user", "content": build_kickoff(
-                self.p, self.today, recent, hits[: sw.max_candidates], len(boards))}],
+                self.p, self.today, recent, hits[: sw.max_candidates], len(boards), self.applied.apps)}],
             tools=[*server_tools, *self._tools()],
             output_config={"effort": a.effort},
             cache_control={"type": "ephemeral"},
