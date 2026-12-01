@@ -101,6 +101,13 @@ checked on Mondays (other days exit before any Claude call), and no email at all
 nothing clears the bar. Optionally raise `pay_floor_usd` to beat your new offer. Your
 applied-roles list and memory of what was sent carry over.
 
+### How it improved
+
+Every change is logged in [CHANGELOG.md](CHANGELOG.md) with the problem a real run
+exposed, what changed, and what the next run measured. The short version: from 0
+qualifying roles on the first live run to a verified shortlist in about a day, by moving
+each fragile rule out of the prompt and into code.
+
 ## Quick start (local)
 
 ```bash
