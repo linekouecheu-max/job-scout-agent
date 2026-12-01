@@ -6,7 +6,7 @@ import argparse
 import json
 import logging
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .config import load_profile
@@ -67,7 +67,11 @@ def _run(args: argparse.Namespace) -> int:
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{today.isoformat()}.run.json").write_text(json.dumps({
+    # A second run on the same day (e.g. a noon run) gets a UTC time suffix instead of overwriting.
+    stem = today.isoformat()
+    if (out_dir / f"{stem}.md").exists() or (out_dir / f"{stem}.run.json").exists():
+        stem = f"{stem}-{datetime.now(timezone.utc):%H%M}utc"
+    (out_dir / f"{stem}.run.json").write_text(json.dumps({
         "stop_reason": result.stop_reason,
         "usage": result.usage,
         "tool_calls": result.tool_calls,
@@ -85,7 +89,7 @@ def _run(args: argparse.Namespace) -> int:
 
     report = result.report
     md = render.to_markdown(report, profile, today, result.validation_notes, run_notes)
-    (out_dir / f"{today.isoformat()}.md").write_text(md)
+    (out_dir / f"{stem}.md").write_text(md)
     print(md)
 
     if args.dry_run:
