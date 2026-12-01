@@ -45,8 +45,9 @@ class Source(BaseModel):
 
 class TargetBoard(BaseModel):
     name: str
-    ats: str = Field(description="greenhouse | ashby | lever")
-    board: str = Field(description="Board token / org slug, e.g. 'stripe' in job-boards.greenhouse.io/stripe.")
+    ats: str = Field(description="greenhouse | ashby | lever | workday | smartrecruiters")
+    board: str = Field(description="Board token / org slug, e.g. 'stripe' in job-boards.greenhouse.io/stripe; "
+                       "Workday: '<tenant>.wdN.myworkdayjobs.com/<site>'; SmartRecruiters: company id.")
 
 
 class Sweep(BaseModel):

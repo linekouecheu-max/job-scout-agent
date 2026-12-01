@@ -33,6 +33,10 @@ search:
       how: 'web_search with site:jobs.ashbyhq.com'
     - name: Lever
       how: 'web_search with site:jobs.lever.co'
+    - name: Workday
+      how: 'web_search with site:myworkdayjobs.com'
+    - name: SmartRecruiters
+      how: 'web_search with site:jobs.smartrecruiters.com'
     - name: LinkedIn Jobs
       how: 'web_search with site:linkedin.com/jobs (use snippets for discovery)'
   extra_sources:
@@ -49,6 +53,10 @@ search:
     - {name: Stripe, ats: greenhouse, board: stripe}
     - {name: Ramp, ats: ashby, board: ramp}
     - {name: Spotify, ats: lever, board: spotify}
+    # Workday: "<tenant>.wdN.myworkdayjobs.com/<site>" from the careers URL
+    - {name: NVIDIA, ats: workday, board: nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite}
+    # SmartRecruiters: the company id in jobs.smartrecruiters.com/<id>/...
+    - {name: ServiceNow, ats: smartrecruiters, board: ServiceNow}
   sweep:
     title_include: 'software engineer'
     title_exclude: 'intern|manager|new grad'

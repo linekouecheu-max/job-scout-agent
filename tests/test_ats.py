@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from job_scout.ats import AtsClient, find_pay_ranges, parse_ats_url
+from job_scout.ats import AtsClient, Board, find_pay_ranges, is_aggregator, parse_ats_url
 
 TODAY = datetime(2026, 11, 25, tzinfo=timezone.utc)
 
@@ -17,7 +17,13 @@ TODAY = datetime(2026, 11, 25, tzinfo=timezone.utc)
         ("https://www.stripe.com/jobs/search?gh_jid=8188088", "greenhouse", "stripe", "8188088"),
         ("https://jobs.ashbyhq.com/ramp/eca54d0e-232a", "ashby", "ramp", "eca54d0e-232a"),
         ("https://jobs.lever.co/spotify/2a55d6c9/apply", "lever", "spotify", "2a55d6c9"),
-        ("https://acme.wd1.myworkdayjobs.com/en-US/careers/job/123", "other", None, None),
+        ("https://acme.wd1.myworkdayjobs.com/en-US/careers/job/San-Jose/PM_R12", "workday",
+         "acme.wd1.myworkdayjobs.com/careers", "San-Jose/PM_R12"),
+        ("https://wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/PM_R9", "workday",
+         "acme.wd5.myworkdayjobs.com/External", "Remote/PM_R9"),
+        ("https://jobs.smartrecruiters.com/Acme/744000123-staff-product-manager", "smartrecruiters",
+         "Acme", "744000123"),
+        ("https://www.linkedin.com/jobs/view/123", "other", None, None),
     ],
 )
 def test_parse_ats_url(url, ats, board, job):
@@ -33,6 +39,20 @@ def test_board_hint_overrides_domain_guess():
 def test_find_pay_ranges():
     text = "Base salary: $212,000 - $265,000. Tier 2: $180K–$225K. Hourly $45 - $60."
     assert find_pay_ranges(text) == [(212_000, 265_000), (180_000, 225_000)]
+
+
+def test_find_pay_ranges_workday_formats():
+    assert find_pay_ranges("San Jose, California: ($143,500.00 - $212,850.00 Annually)") == [(143_500, 212_850)]
+    assert find_pay_ranges("ranges are: 195,000 USD – 377,000 USD for Level 5") == [(195_000, 377_000)]
+
+
+def test_aggregators_are_never_company_sites():
+    assert is_aggregator("https://www.linkedin.com/jobs/view/1")
+    assert is_aggregator("https://www.trueup.io/job/abc")
+    assert is_aggregator("https://www.builtinsf.com/job/x")
+    assert not is_aggregator("https://jobs.lever.co/acme/1")
+    assert not is_aggregator("https://acme.wd1.myworkdayjobs.com/careers/job/x")
+    assert not is_aggregator("https://www.acme.com/careers?gh_jid=1")
 
 
 def _client(handler):
@@ -171,3 +191,58 @@ def test_sweep_prefers_us_posting_and_keeps_others():
         [Board("Acme", "greenhouse", "acme")], title_include="PM")
     assert hits[0].url.endswith("/jobs/34")
     assert hits[0].other_urls == ["https://job-boards.greenhouse.io/acme/jobs/36"]
+
+
+def test_workday_verify_and_sweep():
+    def handler(req: httpx.Request):
+        assert req.url.path.startswith("/wday/cxs/acme/careers/")
+        if req.method == "POST":
+            return httpx.Response(200, json={"total": 3, "jobPostings": [
+                {"title": "Staff Product Manager, Payments", "externalPath": "/job/San-Jose/Staff-PM_R1",
+                 "locationsText": "San Jose, CA", "postedOn": "Posted 2 Days Ago"},
+                {"title": "Product Manager", "externalPath": "/job/Remote-USA/PM_R2",
+                 "locationsText": "2 Locations", "postedOn": "Posted Yesterday"},
+                {"title": "Product Manager II", "externalPath": "/job/New-York-NY/PM_R4",
+                 "locationsText": "3 Locations", "postedOn": "Posted Today"},
+                {"title": "Senior Product Manager", "externalPath": "/job/San-Jose/SPM_R3",
+                 "locationsText": "San Jose, CA", "postedOn": "Posted 30+ Days Ago"},
+            ]})
+        if req.url.path.endswith("/job/San-Jose/Staff-PM_R1"):
+            return httpx.Response(200, json={"jobPostingInfo": {
+                "title": "Staff Product Manager, Payments", "location": "San Jose, CA", "startDate": "2026-11-23",
+                "canApply": True, "posted": True,
+                "jobDescription": "<p>Pay Range: San Jose: ($190,000.00 - $250,000.00 Annually)</p>"}})
+        return httpx.Response(404)
+
+    c = _client(handler)
+    check = c.verify("https://acme.wd1.myworkdayjobs.com/en-US/careers/job/San-Jose/Staff-PM_R1")
+    assert (check.status, check.days_since_posted, check.base_max, check.passes_pay_floor) == ("open", 2, 250_000, True)
+    assert c.verify("https://acme.wd1.myworkdayjobs.com/careers/job/X/Gone_R9").status == "closed"
+    hits, errors = c.sweep([Board("Acme", "workday", "acme.wd1.myworkdayjobs.com/careers")],
+                           title_include="product manager", location_include="san jose|remote")
+    assert not errors
+    # "N Locations" is judged by the primary location in the link; 30+ days is stale.
+    assert [(h.title, h.days_since_posted) for h in hits] == [
+        ("Product Manager", 1), ("Staff Product Manager, Payments", 2)]
+
+
+def test_smartrecruiters_verify_and_sweep():
+    def handler(req: httpx.Request):
+        if req.url.path == "/v1/companies/Acme/postings":
+            return httpx.Response(200, json={"totalFound": 1, "content": [
+                {"id": "77", "name": "Staff Product Manager", "releasedDate": "2026-11-20T10:00:00Z",
+                 "location": {"city": "San Francisco", "region": "CA", "country": "us", "remote": False}}]})
+        if req.url.path == "/v1/companies/Acme/postings/77":
+            return httpx.Response(200, json={
+                "name": "Staff Product Manager", "releasedDate": "2026-11-20T10:00:00Z", "active": True,
+                "company": {"name": "Acme"}, "location": {"fullLocation": "San Francisco, CA, United States", "hybrid": True},
+                "applyUrl": "https://jobs.smartrecruiters.com/Acme/77-staff-product-manager?oga=true",
+                "jobAd": {"sections": {"additionalInformation": {"text": "Base pay: $210,000 - $260,000"}}}})
+        return httpx.Response(404)
+
+    c = _client(handler)
+    check = c.verify("https://jobs.smartrecruiters.com/Acme/77-staff-product-manager")
+    assert (check.status, check.workplace_type, check.base_max, check.days_since_posted) == ("open", "Hybrid", 260_000, 5)
+    assert c.verify("https://jobs.smartrecruiters.com/Acme/78-gone").status == "closed"
+    hits, _ = c.sweep([Board("Acme", "smartrecruiters", "Acme")], title_include="product manager")
+    assert [h.url for h in hits] == ["https://jobs.smartrecruiters.com/Acme/77"]

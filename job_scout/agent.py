@@ -14,7 +14,7 @@ from anthropic import beta_tool
 from anthropic.lib.tools import ToolError
 
 from .applied import AppliedStore, company_note
-from .ats import _NON_US, AtsClient, Board, PostingCheck, SweepHit, parse_ats_url
+from .ats import _NON_US, AtsClient, Board, PostingCheck, SweepHit, is_aggregator, parse_ats_url
 from .boards import BoardStore
 from .config import Profile
 from .ledger import Ledger, norm_company, norm_title
@@ -70,7 +70,7 @@ class Scout:
 
         @beta_tool
         def verify_posting(url: str, board_token: str | None = None) -> str:
-            """Check a job posting on the company's own ATS (Greenhouse, Ashby, Lever) via its public API.
+            """Check a job posting on the company's own ATS (Greenhouse, Ashby, Lever, Workday, SmartRecruiters) via its public API.
 
             Returns JSON with status (open/closed/unknown), title, location, workplace type,
             original publish date, days since posted, posted base range, and whether it passes
@@ -96,7 +96,7 @@ class Scout:
             not just the one search surfaced.
 
             Args:
-                posting_url: Any Greenhouse, Ashby or Lever posting URL from that company.
+                posting_url: Any Greenhouse, Ashby, Lever, Workday or SmartRecruiters posting URL from that company.
             """
             res = scout.ats.list_pm_titles(posting_url)
             ref = parse_ats_url(posting_url)
@@ -110,15 +110,19 @@ class Scout:
 
         @beta_tool
         def record_web_verification(url: str, is_live_with_apply_button: bool, evidence: str) -> str:
-            """Record that you opened a non-Greenhouse/Ashby/Lever posting with web_fetch in this run.
+            """Record that you opened a posting on the company's own careers site with web_fetch in this run.
 
-            Call this after web_fetch on Workday or custom careers pages, before reporting them.
+            Call this after web_fetch on a custom careers page that verify_posting can't read, before
+            reporting it. Aggregator pages (LinkedIn, Indeed, TrueUp, ...) are refused.
 
             Args:
                 url: The company careers-site posting URL you fetched.
                 is_live_with_apply_button: True only if the page loaded as an open posting with an apply form or button.
                 evidence: Short quote or description of what showed it is open (e.g. 'Apply for this job button').
             """
+            if is_aggregator(url):
+                raise ToolError(f"{url} is a job aggregator, not the company's site. A role counts as live "
+                                "only on the company's own careers page or ATS: find it there and fetch that.")
             check = PostingCheck(url, parse_ats_url(url).ats, "open" if is_live_with_apply_button else "closed",
                                  notes=[f"web_fetch: {evidence}"])
             scout.verified.setdefault(_key(url), check)
@@ -162,7 +166,10 @@ class Scout:
         out: list[str] = []
         label = f"{item.company} — {item.title}"
         check = self.verified.get(_key(item.ats_url))
-        if check is None or check.status != "open":
+        if is_aggregator(item.ats_url):
+            out.append(f"{label}: {item.ats_url} is a job aggregator. Find and verify the posting on "
+                       "the company's own careers site or ATS, or drop the role (aggregator_only_dropped).")
+        elif check is None or check.status != "open":
             out.append(f"{label}: {item.ats_url} was not verified open in this run "
                        "(call verify_posting, or web_fetch + record_web_verification).")
         elif check.ats != "other":
@@ -225,6 +232,8 @@ class Scout:
         s, nm = self.p.search, self.p.search.near_miss
         label = f"{item.company} — {item.title} (near miss)"
         check = self.verified.get(_key(item.ats_url))
+        if is_aggregator(item.ats_url):
+            return [f"{label}: {item.ats_url} is a job aggregator; use the company's own posting."]
         if check is None or check.status != "open":
             return [f"{label}: {item.ats_url} was not verified open in this run."]
         out: list[str] = []

@@ -25,14 +25,18 @@ results and aggregators (TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jun
 Built In, etc.) are for *discovery only*. Run independent searches in parallel, and \
 never re-run a query you've already run. When search turns up a company on Greenhouse, \
 Ashby or Lever, call `list_company_pm_titles` on it to see all its fresh PM roles.
-3. **Find the company's own posting** for each promising hit: its Greenhouse, Ashby, \
-Lever, Workday or careers-page URL. Some companies host Greenhouse on their own domain \
+3. **Always check the company's website.** For every promising hit, find the posting on \
+the company's own careers site or ATS (Greenhouse, Ashby, Lever, Workday \
+`*.myworkdayjobs.com`, SmartRecruiters `jobs.smartrecruiters.com`, or its careers page). \
+Never report an aggregator link: code rejects LinkedIn, Indeed, TrueUp, Wellfound, Built In \
+and similar URLs. Some companies host Greenhouse on their own domain \
 (e.g. `company.com/careers?gh_jid=123`); those count as Greenhouse.
 4. **Verify** every candidate with `verify_posting`. It reads the ATS API and returns \
 open/closed status, the original publish date, days since posted, the posted base range, \
 and whether it passes the freshness window and pay floor. Trust its dates and pay over \
-anything an aggregator says. For URLs it can't read (Workday, custom careers pages), \
-open the posting with `web_fetch` and confirm it is live with an apply button yourself.
+anything an aggregator says. For URLs it can't read (custom careers pages), open the \
+posting with `web_fetch`, confirm it is live with an apply button, and call \
+`record_web_verification`.
 5. **Check level** for unleveled "Product Manager" titles with `list_company_pm_titles` \
 (does the company use Senior/Staff/Principal PM titles elsewhere?).
 6. **Score** every role that passes the hard filters, research mission, problem space \

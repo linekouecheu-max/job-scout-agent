@@ -39,6 +39,8 @@ FULL_SEARCHES = [
     *[f'site:job-boards.greenhouse.io "Staff Software Engineer" payments {i}' for i in range(3)],
     *[f'site:jobs.ashbyhq.com "Senior Staff Software Engineer" platform {i}' for i in range(3)],
     'site:jobs.lever.co "Staff Software Engineer" Seattle',
+    'site:myworkdayjobs.com "Staff Software Engineer" Seattle',
+    'site:jobs.smartrecruiters.com "Staff Software Engineer" remote',
     'site:linkedin.com/jobs "Staff Software Engineer" remote',
     '"Staff Software Engineer" payments Seattle hybrid',
     '"Staff Software Engineer" platform remote US',
@@ -95,6 +97,13 @@ def test_source_coverage_pattern_from_how():
 def test_unverified_url_is_rejected(scout):
     problems = scout.validate(Report(picks=[pick(ats_url="https://jobs.lever.co/acme/2")], summary=SUMMARY))
     assert "not verified open" in problems[0]
+
+
+def test_aggregator_links_rejected_even_if_recorded(scout):
+    url = "https://www.linkedin.com/jobs/view/42"
+    scout.verified[_key(url)] = PostingCheck(url, "other", "open")
+    problems = scout.validate(Report(picks=[pick(ats_url=url)], summary=SUMMARY))
+    assert "aggregator" in problems[0]
 
 
 def test_stale_and_underpaid_rejected(scout):
@@ -192,7 +201,7 @@ def test_repeated_queries_do_not_count(scout):
     scout.tool_calls = [c for c in scout.tool_calls if "Senior Staff" not in str(c["input"])]
     scout.tool_calls += [{"tool": "web_search", "input": 'site:jobs.ashbyhq.com "Senior Staff Software Engineer"'}] * 5
     problems = scout._search_problems()
-    assert any("Only 8 distinct" in p for p in problems)
+    assert any("Only 10 distinct" in p for p in problems)
     assert any('"Senior Staff Software Engineer": 1 searches' in p for p in problems)
 
 

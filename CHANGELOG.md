@@ -8,6 +8,7 @@ measured. Newest first. Version numbers follow `pyproject.toml`.
 
 | Date | Version | Change | Why | Result |
 |---|---|---|---|---|
+| Dec 1 | 0.6.0 | Workday and SmartRecruiters boards; Lever, Workday and SmartRecruiters required in search; aggregator links rejected | Large companies hire through Workday and SmartRecruiters, which the agent couldn't read; aggregator links could stand in for the company site | 13 new company boards added 32 fresh Bay Area / remote postings to the sweep (87 in all), 0 board errors |
 | Dec 1 | 0.5.1 | Quiet runs: send nothing when no role clears the bar | Twice-a-day trial would mean two "nothing today" emails | Silent runs also leave the "sent" record alone, so no role is hidden |
 | Dec 1 | 0.5.0 | Passive mode for after you land a job | Keep watching without staying in search mode | 88+ bar, weekly, silent when empty; off days cost $0 |
 | Dec 1 | 0.4.1 | Near misses found by code, not the prompt | 0.4.0's near-miss section came back empty | 12 candidates found; all handled (1 listed, 11 dismissed with reasons) |
@@ -35,6 +36,35 @@ hard filter; cost is estimated from token and search counts.
 | Dec 1, live 8am run | 0.4.1 | 34 | 6 | 1 pick, 1 near miss | ~$0.65 |
 
 ---
+
+## 0.6.0 — Dec 1: Workday, SmartRecruiters, and always the company's site
+
+**Problem.** The agent could only read Greenhouse, Ashby and Lever. Many large companies
+hire through Workday (`*.myworkdayjobs.com`) or SmartRecruiters
+(`jobs.smartrecruiters.com`), so their roles were only found if search happened to
+surface them, and were then checked by reading the page. Nothing in code stopped a
+LinkedIn or TrueUp link from being recorded as the "verified" posting.
+
+**Change.**
+- `verify_posting`, `list_company_pm_titles` and the board sweep read Workday and
+  SmartRecruiters' public job APIs: open or closed, posting date, location, remote flag,
+  and pay from the description.
+- Lever, Workday and SmartRecruiters are required search sources (`site:jobs.lever.co`,
+  `site:myworkdayjobs.com`, `site:jobs.smartrecruiters.com`).
+- **Always the company's site:** picks, also-seen roles and near misses with an
+  aggregator link (LinkedIn, Indeed, TrueUp, Wellfound, Built In, Glassdoor, ...) are
+  rejected, and `record_web_verification` refuses aggregator pages.
+- Pay parsing reads two more formats: `$143,500.00 - $212,850.00` and
+  `195,000 USD – 377,000 USD`.
+- **Bugs found on the first live sweep:**
+  - Workday shows multi-city roles as "3 Locations". The sweep now uses the primary
+    location in the posting link.
+  - A location pattern anchored on "United States" failed when the workplace type was
+    appended to it. Location and workplace type are now matched separately.
+
+**Result.** On the same day, 13 Workday and SmartRecruiters boards added 32 fresh Bay
+Area or remote postings to the sweep, for 87 in all, with no board errors. The sweep's
+candidate cap was raised from 60 to 100 so none get cut. 66 tests.
 
 ## 0.5.1 — Dec 1: quiet runs
 

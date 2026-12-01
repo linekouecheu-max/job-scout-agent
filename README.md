@@ -30,10 +30,11 @@ what's the posted base range) shouldn't be left to model judgment, so it's done 
 
 | Step | Who does it |
 |---|---|
-| **Sweep target companies' job boards for postings from the last N days** | Code: one Greenhouse / Ashby / Lever API call per company, before Claude starts |
-| Discover more roles across Greenhouse, Ashby, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
+| **Sweep target companies' job boards for postings from the last N days** | Code: Greenhouse / Ashby / Lever / Workday / SmartRecruiters public APIs, before Claude starts |
+| Discover more roles across Greenhouse, Ashby, Lever, Workday, SmartRecruiters, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
 | Read careers pages, company mission, LinkedIn slug | Claude via `web_fetch` |
-| **Live? First published? Base range?** | `verify_posting` → Greenhouse / Ashby / Lever public APIs |
+| **Live? First published? Base range?** | `verify_posting` → Greenhouse / Ashby / Lever / Workday / SmartRecruiters public APIs |
+| **Is it on the company's own site?** | Validator: aggregator links (LinkedIn, Indeed, TrueUp, Built In...) are never accepted as proof a role is live |
 | Does the company level its PMs? | `list_company_pm_titles` → same APIs |
 | Score and write up each pick | Claude, against the rubric in your profile |
 | **Reject picks that weren't verified open, are stale, underpaid, or already sent** | `submit_report` validator, which sends errors back to Claude to fix |
@@ -63,7 +64,7 @@ ATS page wasn't confirmed open *in this run* gets bounced back to the agent.
 ```
 job_scout/
   agent.py    tool-runner loop, custom tools, report validation
-  ats.py      Greenhouse / Ashby / Lever clients, pay & date normalisation
+  ats.py      Greenhouse / Ashby / Lever / Workday / SmartRecruiters clients, pay & date normalisation
   prompts.py  system prompt (stable → prompt-cached) + per-run kickoff
   schema.py   the structured report (pydantic)
   ledger.py   "already sent" memory, matched on company + title
@@ -195,8 +196,11 @@ Other SMTP providers work too: set `SMTP_HOST` / `SMTP_PORT` in the workflow.
 - LinkedIn and Glassdoor block automated page loads; they're used through search
   snippets for discovery only. A role still has to be found and verified on the
   company's own site to be reported.
-- Workday and custom careers pages aren't covered by `verify_posting`. The agent opens
-  them with `web_fetch` and records what it saw (`verification: web_fetch`).
+- Custom careers pages (not on one of the five supported ATSes) aren't covered by
+  `verify_posting`. The agent opens them with `web_fetch` and records what it saw
+  (`verification: web_fetch`).
+- Workday lists posting dates as "Posted N Days Ago" in its search results; the exact
+  date comes from each posting's detail page when it's verified.
 - Network counts (your LinkedIn connections and alumni at each company) need your
   signed-in LinkedIn, so the report gives one-click links instead of numbers.
 

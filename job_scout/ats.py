@@ -2,7 +2,7 @@
 
 The agent discovers roles with web search, but whether a posting is *live*, when it
 was *first published*, and what *base pay* it lists are facts we can read straight
-from Greenhouse, Ashby and Lever's public job-board APIs. Doing that in code means the
+from Greenhouse, Ashby, Lever, Workday and SmartRecruiters' public job-board APIs. Doing that in code means the
 live-posting rule, the freshness window and the pay floor are enforced, not guessed.
 """
 
@@ -12,7 +12,7 @@ import html
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -31,8 +31,10 @@ PM_TITLE_RE = re.compile(r"\bproduct\s+(manager|management|lead|owner)\b|\bPM\b"
 
 @dataclass
 class AtsRef:
-    ats: str  # "greenhouse" | "ashby" | "lever" | "other"
-    board: str | None = None  # Greenhouse board token / Ashby org / Lever site
+    ats: str  # "greenhouse" | "ashby" | "lever" | "workday" | "smartrecruiters" | "other"
+    # Greenhouse board token / Ashby org / Lever site / SmartRecruiters company id /
+    # Workday "<tenant>.wdN.myworkdayjobs.com/<site>"
+    board: str | None = None
     job_id: str | None = None
 
 
@@ -65,7 +67,36 @@ def parse_ats_url(url: str, board_hint: str | None = None) -> AtsRef:
     if host in ("jobs.lever.co", "jobs.eu.lever.co") and len(parts) >= 2:
         return AtsRef("lever", parts[0], parts[1])
 
+    if host.endswith(".myworkdayjobs.com") or host.endswith(".myworkdaysite.com"):
+        if host.endswith(".myworkdaysite.com") and parts[:1] == ["recruiting"]:
+            # wd1.myworkdaysite.com/recruiting/<tenant>/<site>/job/...
+            parts = parts[1:]
+            if len(parts) >= 2:
+                host = f"{parts[0]}.{host.split('.')[0]}.myworkdayjobs.com"
+                parts = parts[1:]
+        if parts and re.fullmatch(r"[a-z]{2}-[A-Z]{2}", parts[0]):
+            parts = parts[1:]  # locale, e.g. en-US
+        if len(parts) >= 1:
+            site = parts[0]
+            job = "/".join(parts[2:]) if len(parts) >= 3 and parts[1] == "job" else None
+            return AtsRef("workday", f"{host}/{site}", job)
+
+    if host in ("jobs.smartrecruiters.com", "careers.smartrecruiters.com") and parts:
+        job = re.match(r"\d+", parts[1]).group(0) if len(parts) >= 2 and re.match(r"\d+", parts[1]) else None
+        return AtsRef("smartrecruiters", parts[0], job)
+
     return AtsRef("other")
+
+
+# Job aggregators: fine for discovery, never proof that a role is live.
+AGGREGATOR_HOSTS = re.compile(
+    r"(^|\.)(linkedin\.com|indeed\.com|trueup\.io|wellfound\.com|angel\.co|welcometothejungle\.com|"
+    r"otta\.com|builtin(sf)?\.com|glassdoor\.com|ziprecruiter\.com|simplyhired\.com|weloveproduct\.co|"
+    r"monster\.com|dice\.com|levels\.fyi|google\.com)$", re.I)
+
+
+def is_aggregator(url: str) -> bool:
+    return bool(AGGREGATOR_HOSTS.search((urlparse(url.strip()).hostname or "").lower()))
 
 
 def _domain_stem(host: str) -> str | None:
@@ -75,10 +106,10 @@ def _domain_stem(host: str) -> str | None:
 
 @dataclass
 class Board:
-    """A company's public job board: Greenhouse board token, Ashby org, or Lever site."""
+    """A company's public job board (see AtsRef.board for the format per ATS)."""
 
     name: str
-    ats: str  # "greenhouse" | "ashby" | "lever"
+    ats: str  # "greenhouse" | "ashby" | "lever" | "workday" | "smartrecruiters"
     board: str
 
 
@@ -103,8 +134,11 @@ _NON_US = re.compile(r"canada|toronto|vancouver|\buk\b|united kingdom|london|ire
 # Pay parsing
 # ---------------------------------------------------------------------------
 
-_MONEY = r"\$\s?(\d{2,3}(?:,\d{3})+|\d{2,3}(?:\.\d+)?\s?[kK])"
-PAY_RANGE_RE = re.compile(_MONEY + r"\s*(?:-|–|—|to)\s*(?:USD\s*)?" + _MONEY)
+_MONEY = r"\$\s?(\d{2,3}(?:,\d{3})+(?:\.\d{2})?|\d{2,3}(?:\.\d+)?\s?[kK])"
+PAY_RANGE_RE = re.compile(_MONEY + r"\s*(?:USD\s*)?(?:-|–|—|to)\s*(?:USD\s*)?" + _MONEY)
+# "195,000 USD – 377,000 USD" (common on Workday postings)
+_USD = r"(\d{2,3}(?:,\d{3})+(?:\.\d{2})?)\s*USD"
+USD_RANGE_RE = re.compile(_USD + r"\s*(?:-|–|—|to)\s*" + _USD)
 
 
 def _money_to_int(s: str) -> int:
@@ -117,7 +151,7 @@ def _money_to_int(s: str) -> int:
 def find_pay_ranges(text: str) -> list[tuple[int, int]]:
     """Return every ``$min - $max`` annual-looking range found in free text."""
     out = []
-    for lo, hi in PAY_RANGE_RE.findall(text or ""):
+    for lo, hi in PAY_RANGE_RE.findall(text or "") + USD_RANGE_RE.findall(text or ""):
         a, b = _money_to_int(lo), _money_to_int(hi)
         if 30_000 <= a <= b <= 2_000_000:  # ignore hourly rates and junk
             out.append((a, b))
@@ -160,6 +194,17 @@ def _strip_html(s: str) -> str:
     s = re.sub(r"<(br|/p|/li|/h\d)[^>]*>", "\n", s, flags=re.I)
     s = re.sub(r"<[^>]+>", " ", s)
     return re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", s)).strip()
+
+
+def _workday_posted_on(text: str | None, today: datetime) -> datetime | None:
+    """Workday lists "Posted Today", "Posted Yesterday", "Posted 3 Days Ago", "Posted 30+ Days Ago"."""
+    t = (text or "").lower()
+    if "today" in t:
+        return today
+    if "yesterday" in t:
+        return today - timedelta(days=1)
+    m = re.search(r"(\d+)\+?\s*days?", t)
+    return today - timedelta(days=int(m.group(1))) if m else None
 
 
 def _iso_to_dt(value: Any) -> datetime | None:
@@ -238,7 +283,8 @@ class AtsClient:
 
     def verify(self, url: str, board_hint: str | None = None) -> PostingCheck:
         ref = parse_ats_url(url, board_hint)
-        fetch = {"greenhouse": self._greenhouse, "ashby": self._ashby, "lever": self._lever}.get(ref.ats)
+        fetch = {"greenhouse": self._greenhouse, "ashby": self._ashby, "lever": self._lever,
+                 "workday": self._workday, "smartrecruiters": self._smartrecruiters}.get(ref.ats)
         try:
             if fetch and ref.board and ref.job_id:
                 check = fetch(url, ref)
@@ -251,9 +297,10 @@ class AtsClient:
             ref.ats,
             "unknown",
             notes=[
-                "Not a Greenhouse/Ashby/Lever URL this tool can read (or board token "
-                "unknown). Open it with web_fetch and confirm it is live with an apply "
-                "button yourself; report it with verification='web_fetch'."
+                "Not a Greenhouse/Ashby/Lever/Workday/SmartRecruiters posting URL this tool "
+                "can read (or board token unknown). Find the posting on the company's own "
+                "careers site, open it with web_fetch and confirm it is live with an apply "
+                "button; report it with verification='web_fetch'."
             ],
         )
 
@@ -269,7 +316,7 @@ class AtsClient:
         else:
             ref = AtsRef(ats, url_or_board)
         if not ref.board or ref.ats == "other":
-            return {"error": "Give a Greenhouse/Ashby/Lever posting URL, or ats + board token."}
+            return {"error": "Give a Greenhouse/Ashby/Lever/Workday/SmartRecruiters posting URL, or ats + board token."}
         try:
             titles = [t for t in self._all_titles(ref) if PM_TITLE_RE.search(t)]
         except httpx.HTTPError as e:
@@ -379,6 +426,106 @@ class AtsClient:
         )
         return _finish(check, _iso_to_dt(j.get("createdAt")), desc, **self._kw())
 
+    # -- Workday ------------------------------------------------------------
+
+    @staticmethod
+    def _workday_api(board: str) -> str:
+        host, site = board.split("/", 1)
+        return f"https://{host}/wday/cxs/{host.split('.')[0]}/{site}"
+
+    def _workday(self, url: str, ref: AtsRef) -> PostingCheck:
+        r = self.http.get(f"{self._workday_api(ref.board)}/job/{ref.job_id}", headers={"Accept": "application/json"})
+        if r.status_code in (404, 410):
+            return PostingCheck(url, "workday", "closed", notes=["Workday returned 404: posting closed."])
+        r.raise_for_status()
+        j = r.json().get("jobPostingInfo") or {}
+        if not j or j.get("canApply") is False or j.get("posted") is False:
+            return PostingCheck(url, "workday", "closed", notes=["Workday shows the posting as not accepting applications."])
+        host = ref.board.split("/", 1)[0]
+        check = PostingCheck(
+            url=url, ats="workday", status="open", title=j.get("title"), company=host.split(".")[0],
+            location=j.get("location"), workplace_type=j.get("remoteType"),
+            apply_url=j.get("externalUrl") or url,
+        )
+        published = _iso_to_dt(j.get("startDate")) or _workday_posted_on(j.get("postedOn"), self.today)
+        if published and published.tzinfo is None:
+            published = published.replace(tzinfo=timezone.utc)
+        return _finish(check, published, _strip_html(j.get("jobDescription", "")), **self._kw())
+
+    def _workday_jobs(self, board: str, search: str = "product manager", max_pages: int = 10) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        host = board.split("/", 1)[0]
+        site = board.split("/", 1)[1]
+        for page in range(max_pages):  # Workday caps a page at 20 postings
+            r = self.http.post(f"{self._workday_api(board)}/jobs",
+                               json={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": search},
+                               headers={"Accept": "application/json"})
+            r.raise_for_status()
+            posts = r.json().get("jobPostings") or []
+            for j in posts:
+                loc = j.get("locationsText")
+                if re.fullmatch(r"\d+ Locations", loc or ""):
+                    # The posting path starts with its primary location: /job/San-Jose-California-US/...
+                    m = re.match(r"/job/([^/]+)/", j.get("externalPath") or "")
+                    loc = f"{m.group(1).replace('-', ' ')} (+ more locations)" if m else None
+                out.append({
+                    "title": j.get("title") or "",
+                    "location": loc,
+                    "workplace_type": j.get("remoteType"),
+                    "url": f"https://{host}/{site}{j.get('externalPath', '')}",
+                    "published": _workday_posted_on(j.get("postedOn"), self.today),
+                })
+            if len(posts) < 20:
+                break
+        return out
+
+    # -- SmartRecruiters ------------------------------------------------------
+
+    def _smartrecruiters(self, url: str, ref: AtsRef) -> PostingCheck:
+        r = self.http.get(f"https://api.smartrecruiters.com/v1/companies/{ref.board}/postings/{ref.job_id}")
+        if r.status_code in (404, 410):
+            return PostingCheck(url, "smartrecruiters", "closed", notes=["SmartRecruiters returned 404: posting closed."])
+        r.raise_for_status()
+        j = r.json()
+        if j.get("active") is False:
+            return PostingCheck(url, "smartrecruiters", "closed", notes=["SmartRecruiters marks the posting inactive."])
+        loc = j.get("location") or {}
+        check = PostingCheck(
+            url=url, ats="smartrecruiters", status="open", title=j.get("name"),
+            company=(j.get("company") or {}).get("name") or ref.board,
+            location=loc.get("fullLocation") or ", ".join(filter(None, [loc.get("city"), loc.get("region"), loc.get("country")])),
+            workplace_type="Remote" if loc.get("remote") else ("Hybrid" if loc.get("hybrid") else None),
+            apply_url=j.get("applyUrl") or j.get("postingUrl"),
+        )
+        comp = j.get("compensation") or {}
+        if comp.get("max") and "year" in str(comp.get("period", "year")).lower():
+            check.base_min, check.base_max = int(comp.get("min") or 0) or None, int(comp["max"])
+            check.pay_source = "ats_structured"
+        sections = ((j.get("jobAd") or {}).get("sections") or {})
+        desc = "\n".join(_strip_html((sections.get(k) or {}).get("text", ""))
+                         for k in ("jobDescription", "qualifications", "additionalInformation"))
+        return _finish(check, _iso_to_dt(j.get("releasedDate")), desc, **self._kw())
+
+    def _smartrecruiters_jobs(self, company: str, max_pages: int = 10) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for page in range(max_pages):
+            r = self.http.get(f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
+                              params={"limit": 100, "offset": page * 100})
+            r.raise_for_status()
+            data = r.json()
+            for j in data.get("content") or []:
+                loc = j.get("location") or {}
+                out.append({
+                    "title": j.get("name") or "",
+                    "location": loc.get("fullLocation") or ", ".join(filter(None, [loc.get("city"), loc.get("region"), loc.get("country")])),
+                    "workplace_type": "Remote" if loc.get("remote") else ("Hybrid" if loc.get("hybrid") else None),
+                    "url": f"https://jobs.smartrecruiters.com/{company}/{j.get('id')}",
+                    "published": _iso_to_dt(j.get("releasedDate")),
+                })
+            if (page + 1) * 100 >= (data.get("totalFound") or 0):
+                break
+        return out
+
     # -- board sweep ---------------------------------------------------------
 
     def sweep(
@@ -404,8 +551,10 @@ class AtsClient:
             for j in self._board_jobs(AtsRef(b.ats, b.board)):
                 if not inc.search(j["title"]) or (exc and exc.search(j["title"])):
                     continue
-                where = " ".join(filter(None, [j["location"], j["workplace_type"]]))
-                if loc and not loc.search(where):
+                # Location and workplace type are matched separately, so an anchored pattern
+                # like ^United States$ still works. No location at all: keep it, the agent checks.
+                fields = [f for f in (j["location"], j["workplace_type"]) if f]
+                if loc and fields and not any(loc.search(f) for f in fields):
                     continue
                 pub = j["published"]
                 days = (self.today.date() - pub.date()).days if pub else None
@@ -480,6 +629,10 @@ class AtsClient:
                 "url": j.get("hostedUrl"),
                 "published": _iso_to_dt(j.get("createdAt")),
             } for j in r.json()]
+        if ref.ats == "workday":
+            return self._workday_jobs(ref.board)
+        if ref.ats == "smartrecruiters":
+            return self._smartrecruiters_jobs(ref.board)
         return []
 
     def _all_titles(self, ref: AtsRef) -> list[str]:

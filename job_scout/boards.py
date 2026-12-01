@@ -1,6 +1,6 @@
 """Company job boards to sweep each run: your curated list plus ones the agent finds.
 
-Whenever the agent verifies an open posting on a Greenhouse, Ashby or Lever board, that
+Whenever the agent verifies an open posting on a Greenhouse, Ashby, Lever, Workday or SmartRecruiters board, that
 board is remembered, so next run's sweep covers the company without any searching.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .ats import Board, PostingCheck, parse_ats_url  # noqa: F401
 
-SWEEPABLE = ("greenhouse", "ashby", "lever")
+SWEEPABLE = ("greenhouse", "ashby", "lever", "workday", "smartrecruiters")
 
 
 class BoardStore:
