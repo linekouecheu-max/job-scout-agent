@@ -8,7 +8,9 @@ model as its search and scoring policy.
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -134,6 +136,22 @@ class AgentSettings(BaseModel):
     search_timezone: str = "America/Los_Angeles"
 
 
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+class Passive(BaseModel):
+    """Settings for after you've landed a job: keep watching, but only for standout roles.
+
+    Switch with `mode: passive`. Anything left unset here keeps its active-mode value."""
+
+    min_pick_score: int = 88
+    max_picks: int = 2
+    pay_floor_usd: int | None = Field(None, description="Raise the floor once you have an offer to beat.")
+    run_days: list[str] = Field(["Mon"], description="Weekdays to run (Mon..Sun); other days exit at no cost.")
+    email_when_empty: bool = Field(False, description="Stay silent when no role clears the bar.")
+    near_misses: bool = False
+
+
 class Profile(BaseModel):
     candidate: Candidate
     search: Search
@@ -141,6 +159,31 @@ class Profile(BaseModel):
     agent: AgentSettings = AgentSettings()
     applications: Applications = Applications()
     report_title: str = "Job Scout"
+    mode: Literal["active", "passive"] = "active"
+    passive: Passive = Passive()
+
+    def effective(self) -> "Profile":
+        """The profile with passive-mode overrides applied (a copy; unchanged in active mode)."""
+        if self.mode != "passive":
+            return self
+        p = self.model_copy(deep=True)
+        pv = p.passive
+        p.search.min_pick_score = max(pv.min_pick_score, p.search.min_pick_score)
+        p.search.max_picks = pv.max_picks
+        if pv.pay_floor_usd:
+            p.search.pay_floor_usd = pv.pay_floor_usd
+        p.search.near_miss.enabled = pv.near_misses
+        p.report_title = f"{p.report_title} (passive)"
+        return p
+
+    def runs_on(self, day: date) -> bool:
+        if self.mode != "passive":
+            return True
+        days = {d.strip()[:3].title() for d in self.passive.run_days}
+        return WEEKDAYS[day.weekday()] in days
+
+    def should_deliver(self, picks: int) -> bool:
+        return self.mode != "passive" or picks > 0 or self.passive.email_when_empty
 
 
 def load_profile(path: str | Path) -> Profile:

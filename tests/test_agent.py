@@ -194,3 +194,25 @@ def test_repeated_queries_do_not_count(scout):
     problems = scout._search_problems()
     assert any("Only 8 distinct" in p for p in problems)
     assert any('"Senior Staff Software Engineer": 1 searches' in p for p in problems)
+
+
+def test_passive_mode_overrides_and_schedule():
+    p = load_profile(PROFILE)
+    assert p.effective() is p and p.runs_on(date(2026, 12, 1)) and p.should_deliver(0)
+    p.mode = "passive"
+    p.passive.pay_floor_usd = 250_000
+    e = p.effective()
+    assert (e.search.min_pick_score, e.search.max_picks, e.search.pay_floor_usd) == (88, 2, 250_000)
+    assert e.search.near_miss.enabled is False and e.report_title.endswith("(passive)")
+    assert p.search.pay_floor_usd == 220_000  # original untouched
+    assert e.runs_on(date(2026, 11, 30)) and not e.runs_on(date(2026, 12, 1))  # Mon yes, Tue no
+    assert not e.should_deliver(0) and e.should_deliver(1)
+
+
+def test_passive_off_day_exits_before_any_work(tmp_path, monkeypatch):
+    from job_scout import cli
+
+    prof = tmp_path / "p.yaml"
+    prof.write_text(PROFILE.read_text().replace("mode: active", "mode: passive"))
+    monkeypatch.setattr("job_scout.agent.Scout.run", lambda self: (_ for _ in ()).throw(AssertionError("ran")))
+    assert cli.main(["run", "--profile", str(prof), "--date", "2026-12-01"]) == 0  # a Tuesday

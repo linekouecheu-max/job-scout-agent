@@ -93,6 +93,14 @@ The goal is a shortlist you'd actually apply to, so two rules sit on top of the 
   the window) is listed under "Near misses" with exactly how much it missed by. It never
   joins the shortlist, and code checks that it really misses only that one filter.
 
+### After you land the job: passive mode
+
+A job search shouldn't need a full restart the next time. Set `mode: passive` and the
+scout keeps running, with a higher bar: by default only roles scoring 88+, at most two,
+checked on Mondays (other days exit before any Claude call), and no email at all when
+nothing clears the bar. Optionally raise `pay_floor_usd` to beat your new offer. Your
+applied-roles list and memory of what was sent carry over.
+
 ## Quick start (local)
 
 ```bash

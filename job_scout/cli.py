@@ -21,10 +21,14 @@ def _run(args: argparse.Namespace) -> int:
     from .boards import BoardStore
     from .ledger import Ledger
 
-    profile = load_profile(args.profile)
+    profile = load_profile(args.profile).effective()
     if args.model:
         profile.agent.model = args.model
     today = date.fromisoformat(args.date) if args.date else date.today()
+    if not profile.runs_on(today) and not args.force:
+        logging.info("Passive mode: %s isn't a run day (%s); nothing to do.",
+                     today.strftime("%a"), ", ".join(profile.passive.run_days))
+        return 0
     ledger = Ledger(Path(args.ledger) if args.ledger else None)
     boards = BoardStore(Path(args.boards) if args.boards else None)
     applied = AppliedStore(Path(args.applied) if args.applied else None)
@@ -87,6 +91,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.dry_run:
         return 0
     subject = render.subject(report, profile, today)
+    if not profile.should_deliver(len(report.picks)):
+        logging.info("Passive mode: no role cleared %d today; not emailing.", profile.search.min_pick_score)
+        args.email = args.issue = False
     if args.email:
         deliver.send_email(subject, md, render.to_html(report, profile, today, run_notes))
         logging.info("Email sent.")
@@ -152,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--dry-run", action="store_true", help="Don't deliver or update the ledger.")
     r.add_argument("--model", help="Override the model in the profile.")
     r.add_argument("--date", help="Pretend today is YYYY-MM-DD (testing).")
+    r.add_argument("--force", action="store_true", help="Run even on a passive-mode off day.")
     r.set_defaults(func=_run)
 
     v = sub.add_parser("verify", help="Check one posting URL against its ATS (no Claude call).")

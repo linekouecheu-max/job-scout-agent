@@ -49,6 +49,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then FLAGS="--dry-run"; else FLAGS="--email --issue"; fi
+          # A manual run always runs, even on a passive-mode off day.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then FLAGS="$FLAGS --force"; fi
           job-scout run --profile profile.yaml --ledger seen.json --boards boards.json --applied applied.json --out reports $FLAGS
 
       - name: Save ledger and run log

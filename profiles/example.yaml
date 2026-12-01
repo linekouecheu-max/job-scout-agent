@@ -78,6 +78,13 @@ policy:
 # application emails ("Thanks for applying...") read-only via IMAP, using IMAP_USER /
 # IMAP_PASSWORD or else SMTP_USER / SMTP_PASSWORD. Add roles by hand with
 # `job-scout mark-applied --applied applied.json "Company" "Title"`.
+# Passive mode, for after you land a job: set mode: passive to keep watching for
+# standout roles only (default 88+), weekly, silent when nothing clears the bar.
+mode: active
+passive:
+  min_pick_score: 88
+  run_days: [Mon]
+
 applications:
   gmail: false
 
