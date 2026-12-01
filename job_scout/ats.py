@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import html
 import re
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -278,6 +280,42 @@ class AtsClient:
             timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, follow_redirects=True
         )
         self._board_cache: dict[tuple[str, str], Any] = {}
+        # Workday throttles bursts (429), especially from cloud IPs: one request at a
+        # time across all Workday boards, spaced out, with retries.
+        self._workday_lock = threading.Lock()
+        self._workday_last = 0.0
+        self.workday_spacing = 1.0
+        self.retry_wait = 5.0
+
+    def _req(self, method: str, url: str, **kw: Any) -> httpx.Response:
+        """HTTP with retries on throttling (429), 5xx gateway errors and timeouts."""
+        workday = ".myworkdayjobs.com" in url
+        for attempt in range(4):
+            try:
+                if workday:
+                    with self._workday_lock:
+                        wait = self._workday_last + self.workday_spacing - time.monotonic()
+                        if wait > 0:
+                            time.sleep(wait)
+                        try:
+                            r = self.http.request(method, url, **kw)
+                        finally:
+                            self._workday_last = time.monotonic()
+                else:
+                    r = self.http.request(method, url, **kw)
+            except httpx.TimeoutException:
+                if attempt == 3:
+                    raise
+                time.sleep(self.retry_wait * (attempt + 1))
+                continue
+            if r.status_code not in (429, 502, 503, 504) or attempt == 3:
+                return r
+            try:
+                delay = min(float(r.headers.get("Retry-After", "")), 30.0)
+            except ValueError:
+                delay = self.retry_wait * 2 ** attempt
+            time.sleep(delay)
+        return r
 
     # -- public API ---------------------------------------------------------
 
@@ -333,7 +371,7 @@ class AtsClient:
 
     def _greenhouse(self, url: str, ref: AtsRef) -> PostingCheck:
         api = f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs/{ref.job_id}"
-        r = self.http.get(api, params={"pay_transparency": "true"})
+        r = self._req("GET", api, params={"pay_transparency": "true"})
         if r.status_code == 404:
             return PostingCheck(url, "greenhouse", "closed", notes=[
                 f"Greenhouse returned 404 for board '{ref.board}' job {ref.job_id}: closed, "
@@ -389,7 +427,7 @@ class AtsClient:
     def _ashby_board(self, org: str) -> dict[str, Any]:
         key = ("ashby", org)
         if key not in self._board_cache:
-            r = self.http.get(
+            r = self._req("GET", 
                 f"https://api.ashbyhq.com/posting-api/job-board/{org}",
                 params={"includeCompensation": "true"},
             )
@@ -400,7 +438,7 @@ class AtsClient:
     # -- Lever --------------------------------------------------------------
 
     def _lever(self, url: str, ref: AtsRef) -> PostingCheck:
-        r = self.http.get(f"https://api.lever.co/v0/postings/{ref.board}/{ref.job_id}", params={"mode": "json"})
+        r = self._req("GET", f"https://api.lever.co/v0/postings/{ref.board}/{ref.job_id}", params={"mode": "json"})
         if r.status_code == 404:
             return PostingCheck(url, "lever", "closed", notes=["Lever returned 404: posting closed."])
         r.raise_for_status()
@@ -434,7 +472,7 @@ class AtsClient:
         return f"https://{host}/wday/cxs/{host.split('.')[0]}/{site}"
 
     def _workday(self, url: str, ref: AtsRef) -> PostingCheck:
-        r = self.http.get(f"{self._workday_api(ref.board)}/job/{ref.job_id}", headers={"Accept": "application/json"})
+        r = self._req("GET", f"{self._workday_api(ref.board)}/job/{ref.job_id}", headers={"Accept": "application/json"})
         if r.status_code in (404, 410):
             return PostingCheck(url, "workday", "closed", notes=["Workday returned 404: posting closed."])
         r.raise_for_status()
@@ -452,12 +490,13 @@ class AtsClient:
             published = published.replace(tzinfo=timezone.utc)
         return _finish(check, published, _strip_html(j.get("jobDescription", "")), **self._kw())
 
-    def _workday_jobs(self, board: str, search: str = "product manager", max_pages: int = 10) -> list[dict[str, Any]]:
+    def _workday_jobs(self, board: str, search: str = "product manager", max_pages: int = 10,
+                      max_age_days: int | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         host = board.split("/", 1)[0]
         site = board.split("/", 1)[1]
         for page in range(max_pages):  # Workday caps a page at 20 postings
-            r = self.http.post(f"{self._workday_api(board)}/jobs",
+            r = self._req("POST", f"{self._workday_api(board)}/jobs",
                                json={"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": search},
                                headers={"Accept": "application/json"})
             r.raise_for_status()
@@ -477,12 +516,16 @@ class AtsClient:
                 })
             if len(posts) < 20:
                 break
+            # Most boards list newest first: once a whole page is past the window, stop.
+            ages = [(self.today - x["published"]).days for x in out[-len(posts):] if x["published"]]
+            if max_age_days is not None and ages and len(ages) == len(posts) and min(ages) > max_age_days:
+                break
         return out
 
     # -- SmartRecruiters ------------------------------------------------------
 
     def _smartrecruiters(self, url: str, ref: AtsRef) -> PostingCheck:
-        r = self.http.get(f"https://api.smartrecruiters.com/v1/companies/{ref.board}/postings/{ref.job_id}")
+        r = self._req("GET", f"https://api.smartrecruiters.com/v1/companies/{ref.board}/postings/{ref.job_id}")
         if r.status_code in (404, 410):
             return PostingCheck(url, "smartrecruiters", "closed", notes=["SmartRecruiters returned 404: posting closed."])
         r.raise_for_status()
@@ -509,7 +552,7 @@ class AtsClient:
     def _smartrecruiters_jobs(self, company: str, max_pages: int = 10) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for page in range(max_pages):
-            r = self.http.get(f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
+            r = self._req("GET", f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
                               params={"limit": 100, "offset": page * 100})
             r.raise_for_status()
             data = r.json()
@@ -548,7 +591,7 @@ class AtsClient:
 
         def one(b: Board) -> list[SweepHit]:
             out = []
-            for j in self._board_jobs(AtsRef(b.ats, b.board)):
+            for j in self._board_jobs(AtsRef(b.ats, b.board), max_age_days or self.freshness_days):
                 if not inc.search(j["title"]) or (exc and exc.search(j["title"])):
                     continue
                 # Location and workplace type are matched separately, so an anchored pattern
@@ -597,10 +640,10 @@ class AtsClient:
 
     # -- helpers ------------------------------------------------------------
 
-    def _board_jobs(self, ref: AtsRef) -> list[dict[str, Any]]:
+    def _board_jobs(self, ref: AtsRef, max_age_days: int | None = None) -> list[dict[str, Any]]:
         """Every posting on a board, normalised to title/location/url/published."""
         if ref.ats == "greenhouse":
-            r = self.http.get(f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs")
+            r = self._req("GET", f"https://boards-api.greenhouse.io/v1/boards/{ref.board}/jobs")
             r.raise_for_status()
             return [{
                 "title": j.get("title") or "",
@@ -620,7 +663,7 @@ class AtsClient:
                 "published": _iso_to_dt(j.get("publishedAt")),
             } for j in self._ashby_board(ref.board).get("jobs", []) if j.get("isListed", True)]
         if ref.ats == "lever":
-            r = self.http.get(f"https://api.lever.co/v0/postings/{ref.board}", params={"mode": "json"})
+            r = self._req("GET", f"https://api.lever.co/v0/postings/{ref.board}", params={"mode": "json"})
             r.raise_for_status()
             return [{
                 "title": j.get("text") or "",
@@ -630,7 +673,7 @@ class AtsClient:
                 "published": _iso_to_dt(j.get("createdAt")),
             } for j in r.json()]
         if ref.ats == "workday":
-            return self._workday_jobs(ref.board)
+            return self._workday_jobs(ref.board, max_age_days=max_age_days)
         if ref.ats == "smartrecruiters":
             return self._smartrecruiters_jobs(ref.board)
         return []

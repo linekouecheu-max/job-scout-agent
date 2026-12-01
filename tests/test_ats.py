@@ -57,7 +57,9 @@ def test_aggregators_are_never_company_sites():
 
 def _client(handler):
     http = httpx.Client(transport=httpx.MockTransport(handler))
-    return AtsClient(freshness_days=21, pay_floor=200_000, today=TODAY, http=http)
+    c = AtsClient(freshness_days=21, pay_floor=200_000, today=TODAY, http=http)
+    c.workday_spacing = c.retry_wait = 0
+    return c
 
 
 def test_greenhouse_open_with_structured_pay():
@@ -246,3 +248,17 @@ def test_smartrecruiters_verify_and_sweep():
     assert c.verify("https://jobs.smartrecruiters.com/Acme/78-gone").status == "closed"
     hits, _ = c.sweep([Board("Acme", "smartrecruiters", "Acme")], title_include="product manager")
     assert [h.url for h in hits] == ["https://jobs.smartrecruiters.com/Acme/77"]
+
+
+def test_throttled_requests_are_retried():
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"total": 0, "jobPostings": []})
+
+    hits, errors = _client(handler).sweep([Board("Acme", "workday", "acme.wd1.myworkdayjobs.com/careers")],
+                                          title_include="product manager")
+    assert (hits, errors, calls["n"]) == ([], [], 3)
