@@ -216,3 +216,28 @@ def test_passive_off_day_exits_before_any_work(tmp_path, monkeypatch):
     prof.write_text(PROFILE.read_text().replace("mode: active", "mode: passive"))
     monkeypatch.setattr("job_scout.agent.Scout.run", lambda self: (_ for _ in ()).throw(AssertionError("ran")))
     assert cli.main(["run", "--profile", str(prof), "--date", "2026-12-01"]) == 0  # a Tuesday
+
+
+def _fake_run(report):
+    from job_scout.agent import RunResult
+
+    return lambda self: RunResult(report=report, verified={}, usage={})
+
+
+def test_quiet_when_empty_sends_and_records_nothing(tmp_path, monkeypatch):
+    from job_scout import cli, deliver
+
+    sent = []
+    monkeypatch.setattr(deliver, "send_email", lambda *a: sent.append("email"))
+    monkeypatch.setattr(deliver, "open_issue", lambda *a: sent.append("issue") or "url")
+    also = AlsoSeen(title="x", company="y", score=60, reason_lower="z", ats_url="u")
+    monkeypatch.setattr("job_scout.agent.Scout.run", _fake_run(Report(picks=[], also_seen=[also], summary=SUMMARY)))
+    args = ["run", "--profile", str(PROFILE), "--ledger", str(tmp_path / "seen.json"), "--out", str(tmp_path),
+            "--email", "--issue", "--date", "2026-12-01"]
+    assert cli.main([*args, "--quiet-when-empty"]) == 0
+    assert sent == [] and not (tmp_path / "seen.json").exists()   # silent, nothing marked sent
+    assert (tmp_path / "2026-12-01.md").exists()                    # report still saved
+
+    monkeypatch.setattr("job_scout.agent.Scout.run", _fake_run(Report(picks=[pick()], summary=SUMMARY)))
+    assert cli.main(args) == 0 and sent == ["email", "issue"]
+    assert list(tmp_path.glob("2026-12-01-*utc.md"))                # second run same day: own file

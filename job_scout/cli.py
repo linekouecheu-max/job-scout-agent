@@ -95,9 +95,11 @@ def _run(args: argparse.Namespace) -> int:
     if args.dry_run:
         return 0
     subject = render.subject(report, profile, today)
-    if not profile.should_deliver(len(report.picks)):
-        logging.info("Passive mode: no role cleared %d today; not emailing.", profile.search.min_pick_score)
-        args.email = args.issue = False
+    if not report.picks and (args.quiet_when_empty or not profile.should_deliver(0)):
+        # Nothing cleared the bar: send nothing, and don't mark anything as sent, so this
+        # run's also-seen and near-miss roles still reach the next email.
+        logging.info("No role cleared %d; staying silent.", profile.search.min_pick_score)
+        return 0
     if args.email:
         deliver.send_email(subject, md, render.to_html(report, profile, today, run_notes))
         logging.info("Email sent.")
@@ -164,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--model", help="Override the model in the profile.")
     r.add_argument("--date", help="Pretend today is YYYY-MM-DD (testing).")
     r.add_argument("--force", action="store_true", help="Run even on a passive-mode off day.")
+    r.add_argument("--quiet-when-empty", action="store_true",
+                   help="Send nothing (and mark nothing as sent) when no role clears the bar.")
     r.set_defaults(func=_run)
 
     v = sub.add_parser("verify", help="Check one posting URL against its ATS (no Claude call).")
