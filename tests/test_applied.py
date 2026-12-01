@@ -206,3 +206,51 @@ def test_near_misses_render():
     md = render.to_markdown(r, p, TODAY)
     assert "## Near misses" in md and "missed pay: tops at $217K, $3K under" in md
     assert "Near misses</h3>" in render.to_html(r, p, TODAY)
+
+
+def test_code_finds_near_miss_candidates_and_requires_handling(scout):  # noqa: F811
+    from job_scout.schema import NearMissDismissal
+
+    cover(scout)  # floor $220K (band $209K-$219,999), window 21 (+7)
+    _verified(scout, "https://job-boards.greenhouse.io/a/jobs/1", title="Staff SWE, Billing", company="A",
+              base_max=215_000, passes_pay_floor=False, within_freshness_window=True, days_since_posted=5)
+    _verified(scout, "https://job-boards.greenhouse.io/b/jobs/2", title="Staff SWE, Ledger", company="B",
+              base_max=250_000, passes_pay_floor=True, within_freshness_window=False, days_since_posted=25)
+    _verified(scout, "https://job-boards.greenhouse.io/c/jobs/3", title="Staff SWE, Far", company="C",
+              base_max=150_000, passes_pay_floor=False, within_freshness_window=True, days_since_posted=3)
+    found = {c.company: why for c, why in scout.near_miss_candidates()}
+    assert set(found) == {"A", "B"}
+    assert found["A"].startswith("pay: base tops at $215,000, $5,000 under")
+    assert found["B"].startswith("freshness: posted 25 days ago, 4 past")
+
+    unhandled = scout.validate(Report(picks=[], summary=SUMMARY))
+    assert sum("Near-miss candidate not handled" in p for p in unhandled) == 2
+
+    r = Report(picks=[], summary=SUMMARY,
+               near_misses=[_near(company="A", title="Staff SWE, Billing", detail="$5K under",
+                                  ats_url="https://job-boards.greenhouse.io/a/jobs/1")],
+               near_miss_dismissed=[NearMissDismissal(ats_url="https://job-boards.greenhouse.io/b/jobs/2",
+                                                      reason="NYC only")])
+    assert scout.validate(r) == []
+
+
+def test_applied_roles_are_not_near_miss_candidates(scout):  # noqa: F811
+    _verified(scout, "https://job-boards.greenhouse.io/a/jobs/1", title="Staff SWE, Billing", company="A",
+              base_max=215_000, passes_pay_floor=False, within_freshness_window=True, days_since_posted=5)
+    scout.applied.add(Application("A", "Staff SWE, Billing", "2026-11-29", "gmail"))
+    assert scout.near_miss_candidates() == []
+
+
+def test_kickoff_shows_pay_per_sweep_posting():
+    from job_scout.ats import PostingCheck, SweepHit
+    from job_scout.config import load_profile
+    from job_scout.prompts import build_kickoff
+    from tests.test_agent import PROFILE
+
+    url = "https://job-boards.greenhouse.io/acme/jobs/1"
+    hit = SweepHit("Acme", "Staff SWE", "Remote", None, url, "2026-11-20", 10)
+    checks = {url: PostingCheck(url, "greenhouse", "open", base_min=189_000, base_max=199_500)}
+    text = build_kickoff(load_profile(PROFILE), TODAY, [], [hit], 1, checks=checks,
+                         near_miss=[("Acme", "Staff SWE", url, "pay: $500 under")])
+    assert "| base $189K–$199.5K |" in text
+    assert "Near-miss candidates (found by code" in text and "Acme — Staff SWE | pay: $500 under" in text

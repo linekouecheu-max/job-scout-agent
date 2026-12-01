@@ -156,3 +156,18 @@ def test_sweep_filters_freshness_title_location_and_merges_cities():
     assert hits[1].location == "San Francisco, CA; Remote - US"
     assert hits[1].url == "https://job-boards.greenhouse.io/acme/jobs/1"
     assert len(errors) == 1 and "Gamma" in errors[0]
+
+
+def test_sweep_prefers_us_posting_and_keeps_others():
+    from job_scout.ats import Board
+
+    gh = {"jobs": [
+        {"id": 36, "title": "Senior PM, Growth", "location": {"name": "Canada - Remote"},
+         "first_published": "2026-11-20T00:00:00Z"},
+        {"id": 34, "title": "Senior PM, Growth", "location": {"name": "United States - Remote"},
+         "first_published": "2026-11-20T00:00:00Z"},
+    ]}
+    hits, _ = _client(lambda req: httpx.Response(200, json=gh)).sweep(
+        [Board("Acme", "greenhouse", "acme")], title_include="PM")
+    assert hits[0].url.endswith("/jobs/34")
+    assert hits[0].other_urls == ["https://job-boards.greenhouse.io/acme/jobs/36"]

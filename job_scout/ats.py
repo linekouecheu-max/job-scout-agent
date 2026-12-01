@@ -91,6 +91,12 @@ class SweepHit:
     url: str
     first_published: str | None
     days_since_posted: int | None
+    other_urls: list[str] = field(default_factory=list)  # same role posted for other locations
+
+
+# Postings for these places lose to US ones when a role is posted once per location.
+_NON_US = re.compile(r"canada|toronto|vancouver|\buk\b|united kingdom|london|ireland|emea|europe|"
+                     r"india|bangalore|singapore|australia|mexico|brazil|germany|france|netherlands", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +256,11 @@ class AtsClient:
                 "button yourself; report it with verification='web_fetch'."
             ],
         )
+
+    def verify_many(self, urls: list[str], workers: int = 12) -> list[PostingCheck]:
+        """Verify several postings concurrently (plain HTTP, no Claude calls)."""
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(self.verify, urls))
 
     def list_pm_titles(self, url_or_board: str, ats: str | None = None) -> dict[str, Any]:
         """All product-management titles currently posted on a company's board."""
@@ -422,8 +433,16 @@ class AtsClient:
             key = (h.company.lower(), h.title.lower())
             if key not in merged:
                 merged[key] = h
-            elif h.location and h.location not in (merged[key].location or ""):
-                merged[key].location = f"{merged[key].location}; {h.location}"
+                continue
+            m = merged[key]
+            # Keep the US posting as the main link: pay ranges differ by country.
+            if _NON_US.search(m.location or "") and not _NON_US.search(h.location or ""):
+                m.other_urls.append(m.url)
+                m.url = h.url
+            else:
+                m.other_urls.append(h.url)
+            if h.location and h.location not in (m.location or ""):
+                m.location = f"{m.location}; {h.location}"
         out = sorted(merged.values(), key=lambda h: (h.days_since_posted is None, h.days_since_posted or 0))
         return out, errors
 

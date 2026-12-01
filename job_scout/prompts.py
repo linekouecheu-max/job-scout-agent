@@ -160,6 +160,18 @@ def build_system_prompt(p: Profile) -> str:
     )
 
 
+def _pay(checks: dict | None, url: str) -> str:
+    if not checks:
+        return ""
+    c = checks.get(url.strip().rstrip("/").split("#")[0].lower())
+    if c is None or c.status != "open":
+        return " | not open" if c is not None else ""
+    if c.base_max is None:
+        return " | base not posted"
+    lo = f"${c.base_min / 1000:.0f}K–" if c.base_min else "up to "
+    return f" | base {lo}${c.base_max / 1000:.1f}K".replace(".0K", "K")
+
+
 def build_kickoff(
     p: Profile,
     today: date,
@@ -167,6 +179,8 @@ def build_kickoff(
     sweep: list[SweepHit] | None = None,
     boards_swept: int = 0,
     applied: list[Application] | None = None,
+    checks: dict | None = None,
+    near_miss: list[tuple[str, str, str, str]] | None = None,
 ) -> str:
     seen = (
         "\n".join(f"- {r.company} — {r.title} (sent {r.first_seen})" for r in recent)
@@ -178,7 +192,8 @@ def build_kickoff(
             f"- {h.company} — {h.title} | {h.location or 'location n/a'}"
             f"{' | ' + h.workplace_type if h.workplace_type else ''}"
             f" | posted {h.first_published or 'date n/a'}"
-            f"{f' ({h.days_since_posted}d)' if h.days_since_posted is not None else ''} | {h.url}"
+            f"{f' ({h.days_since_posted}d)' if h.days_since_posted is not None else ''}"
+            f"{_pay(checks, h.url)} | {h.url}"
             for h in sweep
         )
         sweep_txt = (
@@ -189,6 +204,14 @@ def build_kickoff(
         )
     else:
         sweep_txt = "Board sweep: no target boards configured or no fresh PM postings found."
+    if near_miss:
+        rows = "\n".join(f"- {c} — {t} | {why} | {u}" for c, t, u, why in near_miss)
+        sweep_txt += (
+            "\n\nNear-miss candidates (found by code: live, and just outside one filter). For each, "
+            "either list it in near_misses (if it passes every other hard filter: level, location, "
+            "work model, industry) or put it in near_miss_dismissed with the other filter it fails. "
+            f"The report is rejected while any is unhandled:\n{rows}"
+        )
     applied = applied or []
     if applied:
         rows = "\n".join(f"- {a.company} — {a.title or '(title unknown)'} (applied {a.applied_on})"

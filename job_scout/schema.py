@@ -56,6 +56,11 @@ class NearMissItem(_Strict):
     ats_url: str
 
 
+class NearMissDismissal(_Strict):
+    ats_url: str
+    reason: str = Field(description="The other hard filter it fails, e.g. 'NYC-only', 'PM II level'.")
+
+
 class RunSummary(_Strict):
     roles_screened: int
     roles_passed_hard_filters: int
@@ -73,4 +78,5 @@ class Report(_Strict):
     picks: list[Pick]
     also_seen: list[AlsoSeen] = []
     near_misses: list[NearMissItem] = []
+    near_miss_dismissed: list[NearMissDismissal] = []
     summary: RunSummary

@@ -14,12 +14,12 @@ from anthropic import beta_tool
 from anthropic.lib.tools import ToolError
 
 from .applied import AppliedStore, company_note
-from .ats import AtsClient, Board, PostingCheck, SweepHit, parse_ats_url
+from .ats import _NON_US, AtsClient, Board, PostingCheck, SweepHit, parse_ats_url
 from .boards import BoardStore
 from .config import Profile
-from .ledger import Ledger
+from .ledger import Ledger, norm_company, norm_title
 from .prompts import build_kickoff, build_system_prompt
-from .schema import AlsoSeen, NearMissItem, Pick, Report, RunSummary
+from .schema import AlsoSeen, NearMissDismissal, NearMissItem, Pick, Report, RunSummary
 
 log = logging.getLogger("job_scout")
 
@@ -82,9 +82,7 @@ class Scout:
                 board_token: Greenhouse board token, only needed for company-hosted ?gh_jid= URLs when the domain name isn't the token.
             """
             check = scout.ats.verify(url, board_token)
-            scout.verified[_key(url)] = check
-            if check.apply_url:
-                scout.verified[_key(check.apply_url)] = check
+            scout._record(check)
             scout.tool_calls.append({"tool": "verify_posting", "url": url, "status": check.status})
             log.info("verify_posting %s -> %s %s", url, check.status, check.title or "")
             return json.dumps(check.to_dict())
@@ -129,7 +127,8 @@ class Scout:
 
         @beta_tool
         def submit_report(picks: list[Pick], also_seen: list[AlsoSeen], summary: RunSummary,
-                          near_misses: list[NearMissItem] | None = None) -> str:
+                          near_misses: list[NearMissItem] | None = None,
+                          near_miss_dismissed: list[NearMissDismissal] | None = None) -> str:
             """Submit the final ranked report. Call exactly once, at the end of the run.
 
             Args:
@@ -137,8 +136,10 @@ class Scout:
                 also_seen: Other roles that passed the hard filters but scored lower.
                 summary: Screening counts and source coverage.
                 near_misses: Roles that pass every hard filter except pay or freshness, missed by a small margin.
+                near_miss_dismissed: Near-miss candidates from the kickoff that you're not listing, each with the other hard filter it fails.
             """
-            report = Report(picks=picks, also_seen=also_seen, near_misses=near_misses or [], summary=summary)
+            report = Report(picks=picks, also_seen=also_seen, near_misses=near_misses or [],
+                            near_miss_dismissed=near_miss_dismissed or [], summary=summary)
             problems = scout.validate(report)
             if problems and scout.rejections < MAX_REPORT_REJECTIONS:
                 scout.rejections += 1
@@ -180,6 +181,43 @@ class Scout:
             out.append(f"{label}: already sent in the last {s.repeat_window_days} days.")
         if isinstance(item, Pick) and item.title_type in ("unleveled", "senior") and not item.watch_out:
             out.append(f"{label}: watch_out is required for {item.title_type} titles.")
+        return out
+
+    def _record(self, check: PostingCheck) -> None:
+        self.verified[_key(check.url)] = check
+        if check.apply_url:
+            self.verified[_key(check.apply_url)] = check
+
+    def near_miss_candidates(self) -> list[tuple[PostingCheck, str]]:
+        """Live postings checked this run that pass pay and freshness except for one narrow miss.
+        Found by code, so the agent can't overlook them; it still judges level, location and fit."""
+        s, nm = self.p.search, self.p.search.near_miss
+        if not nm.enabled:
+            return []
+        floor, low = s.pay_floor_usd, s.pay_floor_usd * (1 - nm.pay_margin_pct / 100)
+        out, seen, roles = [], set(), set()
+        # US postings first, so a role posted per country is judged on its US pay range.
+        checks = sorted({id(c): c for c in self.verified.values()}.values(),
+                        key=lambda c: bool(_NON_US.search(c.location or "")))
+        for c in checks:
+            if id(c) in seen or c.status != "open" or c.ats == "other" or not c.title:
+                continue
+            seen.add(id(c))
+            company = c.company or (c.board or "")
+            role = (norm_company(company), norm_title(c.title))
+            if role in roles:
+                continue
+            if self.applied.applied_to(company, c.title) or self.ledger.was_seen(
+                    company, c.title, self.today, s.repeat_window_days):
+                continue
+            d = c.days_since_posted
+            if c.base_max is not None and low <= c.base_max < floor and c.within_freshness_window is not False:
+                out.append((c, f"pay: base tops at ${c.base_max:,}, ${floor - c.base_max:,} under the floor"))
+                roles.add(role)
+            elif (c.passes_pay_floor and d is not None
+                  and s.freshness_days < d <= s.freshness_days + nm.freshness_extra_days):
+                out.append((c, f"freshness: posted {d} days ago, {d - s.freshness_days} past the window"))
+                roles.add(role)
         return out
 
     def _near_miss_problems(self, item: NearMissItem) -> list[str]:
@@ -261,6 +299,13 @@ class Scout:
         elif len(r.near_misses) > nm.max_items:
             problems.append(f"At most {nm.max_items} near misses.")
         problems += [p for item in r.near_misses for p in self._near_miss_problems(item)]
+        handled = {_key(x.ats_url) for x in [*r.picks, *r.also_seen, *r.near_misses, *r.near_miss_dismissed]}
+        for c, why in self.near_miss_candidates():
+            keys = {_key(c.url)} | ({_key(c.apply_url)} if c.apply_url else set())
+            if not keys & handled:
+                problems.append(f"Near-miss candidate not handled: {c.company or c.board} — {c.title} ({why}; "
+                                f"{c.url}). List it in near_misses, or add it to near_miss_dismissed with the "
+                                "other hard filter it fails.")
         low = [x for x in r.picks if x.score < self.p.search.min_pick_score]
         for x in low:
             problems.append(f"{x.company} — {x.title}: scores {x.score}, below the {self.p.search.min_pick_score} "
@@ -312,8 +357,13 @@ class Scout:
         hits = [h for h in hits if not self.ledger.was_seen(
             h.company, h.title, self.today, self.p.search.repeat_window_days)
             and self.applied.applied_to(h.company, h.title) is None]
-        log.info("Board sweep: %d boards, %d fresh PM postings, %d errors",
-                 len(boards), len(hits), len(sweep_errors))
+        hits = hits[: sw.max_candidates]
+        # Check every sweep posting's pay and dates up front (free HTTP calls), so the agent
+        # starts with facts and code can spot near misses on its own.
+        for check in self.ats.verify_many([u for h in hits for u in [h.url, *h.other_urls]]):
+            self._record(check)
+        log.info("Board sweep: %d boards, %d fresh PM postings, %d errors, %d near-miss candidates",
+                 len(boards), len(hits), len(sweep_errors), len(self.near_miss_candidates()))
         server_tools = [
             {
                 "type": "web_search_20260209",
@@ -340,7 +390,10 @@ class Scout:
             max_iterations=a.max_iterations,
             system=build_system_prompt(self.p),
             messages=[{"role": "user", "content": build_kickoff(
-                self.p, self.today, recent, hits[: sw.max_candidates], len(boards), self.applied.apps)}],
+                self.p, self.today, recent, hits, len(boards), self.applied.apps,
+                checks={k: v for k, v in self.verified.items()},
+                near_miss=[(c.company or c.board or "", c.title or "", c.url, why)
+                           for c, why in self.near_miss_candidates()])}],
             tools=[*server_tools, *self._tools()],
             output_config={"effort": a.effort},
             cache_control={"type": "ephemeral"},
