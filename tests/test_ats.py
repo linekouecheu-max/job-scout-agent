@@ -262,3 +262,19 @@ def test_throttled_requests_are_retried():
     hits, errors = _client(handler).sweep([Board("Acme", "workday", "acme.wd1.myworkdayjobs.com/careers")],
                                           title_include="product manager")
     assert (hits, errors, calls["n"]) == ([], [], 3)
+
+
+def test_workday_block_skips_remaining_boards_and_falls_back():
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request):
+        calls["n"] += 1
+        return httpx.Response(429)
+
+    c = _client(handler)
+    boards = [Board(n, "workday", f"{n}.wd1.myworkdayjobs.com/careers") for n in ("a", "b", "c")]
+    hits, errors = c.sweep(boards, title_include="product manager")
+    assert hits == [] and len(errors) == 3
+    assert calls["n"] == 4  # one board's retries, then the rest are skipped
+    check = c.verify("https://a.wd1.myworkdayjobs.com/careers/job/X/PM_R1")
+    assert check.status == "unknown" and "web_fetch" in check.notes[0]

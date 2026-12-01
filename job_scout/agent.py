@@ -402,7 +402,9 @@ class Scout:
                 self.p, self.today, recent, hits, len(boards), self.applied.apps,
                 checks={k: v for k, v in self.verified.items()},
                 near_miss=[(c.company or c.board or "", c.title or "", c.url, why)
-                           for c, why in self.near_miss_candidates()])}],
+                           for c, why in self.near_miss_candidates()],
+                unreadable_boards=[b.name for b in boards if b.ats == "workday"]
+                if self.ats.workday_blocked else None)}],
             tools=[*server_tools, *self._tools()],
             output_config={"effort": a.effort},
             cache_control={"type": "ephemeral"},

@@ -201,6 +201,10 @@ Other SMTP providers work too: set `SMTP_HOST` / `SMTP_PORT` in the workflow.
   (`verification: web_fetch`).
 - Workday lists posting dates as "Posted N Days Ago" in its search results; the exact
   date comes from each posting's detail page when it's verified.
+- Workday refuses requests from some cloud servers, including GitHub Actions runners.
+  When that happens the scout skips its Workday boards for the run and finds Workday roles
+  through `site:myworkdayjobs.com` searches, confirming each on the company's page with
+  `web_fetch`. Run it from your own machine to have Workday boards read directly.
 - Network counts (your LinkedIn connections and alumni at each company) need your
   signed-in LinkedIn, so the report gives one-click links instead of numbers.
 

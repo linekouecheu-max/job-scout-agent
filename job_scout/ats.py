@@ -262,6 +262,10 @@ def _finish(
 # ---------------------------------------------------------------------------
 
 
+class WorkdayBlocked(httpx.HTTPError):
+    """Workday won't answer from this network; the agent falls back to web_fetch."""
+
+
 class AtsClient:
     def __init__(
         self,
@@ -286,10 +290,15 @@ class AtsClient:
         self._workday_last = 0.0
         self.workday_spacing = 1.0
         self.retry_wait = 5.0
+        # Workday refuses some networks outright (e.g. cloud CI runners). After one
+        # refusal, skip Workday for the rest of the run instead of retrying every board.
+        self.workday_blocked = False
 
     def _req(self, method: str, url: str, **kw: Any) -> httpx.Response:
         """HTTP with retries on throttling (429), 5xx gateway errors and timeouts."""
         workday = ".myworkdayjobs.com" in url
+        if workday and self.workday_blocked:
+            raise WorkdayBlocked("Workday refused this network earlier in the run; skipped")
         for attempt in range(4):
             try:
                 if workday:
@@ -309,6 +318,9 @@ class AtsClient:
                 time.sleep(self.retry_wait * (attempt + 1))
                 continue
             if r.status_code not in (429, 502, 503, 504) or attempt == 3:
+                if workday and r.status_code == 429:
+                    self.workday_blocked = True
+                    raise WorkdayBlocked("Workday refused this network (429 Too Many Requests)")
                 return r
             try:
                 delay = min(float(r.headers.get("Retry-After", "")), 30.0)
@@ -328,6 +340,11 @@ class AtsClient:
                 check = fetch(url, ref)
                 check.board = ref.board
                 return check
+        except WorkdayBlocked:
+            return PostingCheck(url, ref.ats, "unknown", notes=[
+                "Workday doesn't answer automated checks from this server. Open the posting "
+                "with web_fetch, confirm it is live with an apply button, then call "
+                "record_web_verification; read the posting date and pay from the page."])
         except httpx.HTTPError as e:
             return PostingCheck(url, ref.ats, "unknown", notes=[f"ATS API error: {e}"])
         return PostingCheck(

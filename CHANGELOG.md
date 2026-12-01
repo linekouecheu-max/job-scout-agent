@@ -8,6 +8,7 @@ measured. Newest first. Version numbers follow `pyproject.toml`.
 
 | Date | Version | Change | Why | Result |
 |---|---|---|---|---|
+| Dec 1 | 0.6.1–0.6.2 | Retries for throttled boards; Workday falls back to search + company page when it refuses the server | The first dry run on GitHub got "429 Too Many Requests" from all 11 Workday boards | A blocked Workday costs one board's retries, not minutes; the agent is told which boards to cover by search |
 | Dec 1 | 0.6.0 | Workday and SmartRecruiters boards; Lever, Workday and SmartRecruiters required in search; aggregator links rejected | Large companies hire through Workday and SmartRecruiters, which the agent couldn't read; aggregator links could stand in for the company site | 13 new company boards added 32 fresh Bay Area / remote postings to the sweep (87 in all), 0 board errors |
 | Dec 1 | 0.5.1 | Quiet runs: send nothing when no role clears the bar | Twice-a-day trial would mean two "nothing today" emails | Silent runs also leave the "sent" record alone, so no role is hidden |
 | Dec 1 | 0.5.0 | Passive mode for after you land a job | Keep watching without staying in search mode | 88+ bar, weekly, silent when empty; off days cost $0 |
@@ -34,8 +35,29 @@ hard filter; cost is estimated from token and search counts.
 | Nov 30, dry run | 0.4.0 | 30 | 5 | 1 pick, 0 near misses (bug) | ~$0.65 |
 | Dec 1, dry run | 0.4.1 | 35 | 6 | 1 pick, 1 near miss, 11 dismissed | ~$0.65 |
 | Dec 1, live 8am run | 0.4.1 | 34 | 6 | 1 pick, 1 near miss | ~$0.65 |
+| Dec 1, dry run | 0.6.0 | 21 (all 10 sources) | 4 | 0 picks at 80+, 1 near miss; 11 Workday boards refused (429) | ~$0.65 |
 
 ---
+
+## 0.6.1–0.6.2 — Dec 1: when a job board refuses the server
+
+**Problem.** The first dry run with 0.6.0 ran on GitHub Actions, and every Workday board
+answered "429 Too Many Requests". The same requests worked from a laptop, and spacing
+and retries didn't help, so Workday appears to refuse cloud servers outright.
+SmartRecruiters and the other boards were fine.
+
+**Change.**
+- Throttled (429), gateway (5xx) and timed-out requests are retried with backoff,
+  honouring `Retry-After`. That fixes one-off failures like a Lever timeout in the same run.
+- Workday requests run one at a time, 1s apart, and paging stops once a page is past the
+  freshness window.
+- If Workday still refuses, the rest of Workday is skipped for that run, and the agent is
+  told which boards to cover by search instead. A Workday posting is then confirmed by
+  opening it on the company's site with `web_fetch` (`verify_posting` says so).
+- The scout does not disguise itself to get past a block.
+
+**Result.** 68 tests. Locally, Workday is still read directly (88 postings, 0 errors).
+On GitHub a blocked Workday costs about 35 seconds instead of retrying all 11 boards.
 
 ## 0.6.0 — Dec 1: Workday, SmartRecruiters, and always the company's site
 

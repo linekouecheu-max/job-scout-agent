@@ -185,6 +185,7 @@ def build_kickoff(
     applied: list[Application] | None = None,
     checks: dict | None = None,
     near_miss: list[tuple[str, str, str, str]] | None = None,
+    unreadable_boards: list[str] | None = None,
 ) -> str:
     seen = (
         "\n".join(f"- {r.company} — {r.title} (sent {r.first_seen})" for r in recent)
@@ -215,6 +216,14 @@ def build_kickoff(
             "either list it in near_misses (if it passes every other hard filter: level, location, "
             "work model, industry) or put it in near_miss_dismissed with the other filter it fails. "
             f"The report is rejected while any is unhandled:\n{rows}"
+        )
+    if unreadable_boards:
+        sweep_txt += (
+            "\n\nThese boards couldn't be read from this server this run: "
+            + ", ".join(unreadable_boards)
+            + ". Cover them through search (e.g. site:myworkdayjobs.com with the company name) and "
+            "confirm any hit by opening the posting on the company's own site with web_fetch, then "
+            "record_web_verification. Read the posting date and pay from the page."
         )
     applied = applied or []
     if applied:
