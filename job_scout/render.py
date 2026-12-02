@@ -15,6 +15,11 @@ DEFAULT_WATCH_OUT = {
 }
 
 
+
+STAGE_LABEL = {"seed": "Seed", "series_a": "Series A", "series_b": "Series B", "series_c_plus": "Series C+",
+               "late_stage": "Late stage", "private_established": "Established private", "public": "Public",
+               "unknown": "Stage unknown"}
+
 def network_links(company: str, slug: str | None, school: str | None) -> tuple[str, str | None]:
     if slug:
         base = f"https://www.linkedin.com/company/{quote(slug)}/people/"
@@ -62,6 +67,7 @@ def to_markdown(r: Report, p: Profile, today: date, notes: list[str] | None = No
         out += [
             f"## #{i}. {x.title} — {x.company} · {x.score}/100 · {x.verdict}",
             f"- **Mission:** {x.mission}",
+            f"- **Company stage:** {STAGE_LABEL[x.company_stage]} ({x.stage_evidence})",
             f"- **Problem space:** {x.problem_space}",
             f"- **Location / model:** {x.location_model}",
             f"- **Base:** {x.base_range}",
@@ -102,6 +108,7 @@ def to_html(r: Report, p: Profile, today: date, run_notes: list[str] | None = No
             net += f' · <a href="{e(alumni)}">{e(school or "")} alumni</a>'
         rows = [
             ("Mission", e(x.mission)),
+            ("Company stage", e(f"{STAGE_LABEL[x.company_stage]} ({x.stage_evidence})")),
             ("Problem space", e(x.problem_space)),
             ("Location / model", e(x.location_model)),
             ("Base", e(x.base_range)),

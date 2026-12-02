@@ -77,7 +77,7 @@ discover roles, then apply the live-posting rule; list it in `sources_unreadable
 
 # Hard filters (all must pass)
 
-{hard_filters}
+{hard_filters}{stage_rule}
 
 # Fit ranking
 
@@ -155,6 +155,14 @@ def build_system_prompt(p: Profile) -> str:
             + "; ".join(f'"{t}"' for t in s.title_families) + ".\n\n"
         ) if s.title_families else "",
         hard_filters=pol.hard_filters.strip(),
+        stage_rule=(
+            "\n- **Company stage** (enforced by code): only "
+            + ", ".join(a.replace("_", " ") for a in s.allowed_company_stages)
+            + " companies. Look up each company's stage (latest funding round, IPO, ownership) and "
+            "report it with a short source in company_stage / stage_evidence. Seed and Series A "
+            "startups don't qualify; drop a role whose stage you can't establish. A near-miss "
+            "candidate at a disallowed stage goes in near_miss_dismissed."
+        ) if s.allowed_company_stages else "",
         fit_ranking=pol.fit_ranking.strip(),
         scoring=pol.scoring.strip(),
         watch_outs=pol.watch_outs.strip() or "None beyond the above.",

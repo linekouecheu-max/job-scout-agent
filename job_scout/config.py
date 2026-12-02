@@ -15,6 +15,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from .schema import CompanyStage
+
 
 class Candidate(BaseModel):
     name: str
@@ -99,6 +101,11 @@ class Search(BaseModel):
         "title family plus 1 per required source.",
     )
     target_boards: list[TargetBoard] = []
+    allowed_company_stages: list[CompanyStage] | None = Field(
+        None,
+        description="Company stages a role may come from (see schema.CompanyStage), e.g. "
+        "[series_b, series_c_plus, late_stage, private_established, public]. Unset: any stage.",
+    )
 
     def required_searches(self) -> int:
         if self.min_web_searches is not None:

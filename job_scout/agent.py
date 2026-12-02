@@ -186,9 +186,20 @@ class Scout:
             out.append(f"{label}: you already applied to this role on {app.applied_on}; drop it.")
         if self.ledger.was_seen(item.company, item.title, self.today, s.repeat_window_days):
             out.append(f"{label}: already sent in the last {s.repeat_window_days} days.")
+        out += self._stage_problems(item, label)
         if isinstance(item, Pick) and item.title_type in ("unleveled", "senior") and not item.watch_out:
             out.append(f"{label}: watch_out is required for {item.title_type} titles.")
         return out
+
+    def _stage_problems(self, item: Pick | AlsoSeen | NearMissItem, label: str) -> list[str]:
+        allowed = self.p.search.allowed_company_stages
+        if not allowed or item.company_stage in allowed:
+            return []
+        if item.company_stage == "unknown":
+            return [f"{label}: company stage unknown. Look up its funding stage (funding news, "
+                    "Crunchbase, the company's site) or drop the role."]
+        return [f"{label}: {item.company} is {item.company_stage.replace('_', ' ')}; only "
+                f"{', '.join(a.replace('_', ' ') for a in allowed)} companies are allowed. Drop it."]
 
     def _record(self, check: PostingCheck) -> None:
         self.verified[_key(check.url)] = check
@@ -236,7 +247,7 @@ class Scout:
             return [f"{label}: {item.ats_url} is a job aggregator; use the company's own posting."]
         if check is None or check.status != "open":
             return [f"{label}: {item.ats_url} was not verified open in this run."]
-        out: list[str] = []
+        out: list[str] = self._stage_problems(item, label)
         if (app := self.applied.applied_to(item.company, item.title)) is not None:
             out.append(f"{label}: you already applied to this role on {app.applied_on}; drop it.")
         if self.ledger.was_seen(item.company, item.title, self.today, s.repeat_window_days):

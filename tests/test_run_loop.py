@@ -17,7 +17,8 @@ PROFILE = Path(__file__).parent.parent / "profiles" / "example.yaml"
 PICK = {"title": "Staff Software Engineer", "company": "Acme", "score": 90, "verdict": "Apply",
         "title_type": "staff", "mission": "m", "problem_space": "p", "location_model": "Remote-US",
         "base_range": "$230K–$280K", "posted": "2026-11-20", "why_fits": "w", "gaps": "none significant",
-        "ats_url": "https://jobs.lever.co/acme/1", "verification": "ats_api"}
+        "ats_url": "https://jobs.lever.co/acme/1", "verification": "ats_api",
+        "company_stage": "public", "stage_evidence": "NYSE: ACME"}
 SUMMARY = {"roles_screened": 5, "roles_passed_hard_filters": 1, "senior_titled_passed": 0,
            "sources_searched": ["Greenhouse"], "sources_unreadable": [], "aggregator_only_dropped": 0,
            "repeats_dropped": 0}

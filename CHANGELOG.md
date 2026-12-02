@@ -8,6 +8,7 @@ measured. Newest first. Version numbers follow `pyproject.toml`.
 
 | Date | Version | Change | Why | Result |
 |---|---|---|---|---|
+| Dec 1 | 0.7.0 | Company stage filter: each role names its stage with a source; disallowed or unknown stages are rejected | Seed and Series A startups aren't the target; stage was never checked | Enforced in code for picks, also-seen and near misses; shown on each pick |
 | Dec 1 | 0.6.1–0.6.2 | Retries for throttled boards; Workday falls back to search + company page when it refuses the server | The first dry run on GitHub got "429 Too Many Requests" from all 11 Workday boards | A blocked Workday costs one board's retries, not minutes; the agent is told which boards to cover by search |
 | Dec 1 | 0.6.0 | Workday and SmartRecruiters boards; Lever, Workday and SmartRecruiters required in search; aggregator links rejected | Large companies hire through Workday and SmartRecruiters, which the agent couldn't read; aggregator links could stand in for the company site | 13 new company boards added 32 fresh Bay Area / remote postings to the sweep (87 in all), 0 board errors |
 | Dec 1 | 0.5.1 | Quiet runs: send nothing when no role clears the bar | Twice-a-day trial would mean two "nothing today" emails | Silent runs also leave the "sent" record alone, so no role is hidden |
@@ -38,6 +39,23 @@ hard filter; cost is estimated from token and search counts.
 | Dec 1, dry run | 0.6.0 | 21 (all 10 sources) | 4 | 0 picks at 80+, 1 near miss; 11 Workday boards refused (429) | ~$0.65 |
 
 ---
+
+## 0.7.0 — Dec 1: company stage filter
+
+**Problem.** The target is growth-stage, late-stage, established private or public
+companies, not seed or Series A startups. Nothing checked a company's stage, and
+learned boards can bring in very early companies.
+
+**Change.**
+- Every pick, also-seen role and near miss carries `company_stage` (seed, series_a,
+  series_b, series_c_plus, late_stage, private_established, public, unknown). Picks also
+  carry `stage_evidence`, a short source such as "Series D, $300M (2025)" or "NYSE: XYZ".
+- `allowed_company_stages` in the profile lists the stages allowed. The report validator
+  rejects any other stage, and an unknown one: the agent has to look it up or drop the role.
+- The system prompt adds the rule to the hard filters, and each pick in the email shows
+  the stage and its source.
+
+**Result.** 69 tests. No live run yet.
 
 ## 0.6.1–0.6.2 — Dec 1: when a job board refuses the server
 

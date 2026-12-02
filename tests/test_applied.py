@@ -156,7 +156,7 @@ def _near(**kw):
 
     base = dict(title="Senior Software Engineer, Growth", company="Instakart", score=76, missed_filter="pay",
                 detail="tops at $217K, $3K under", why_look="strong domain fit",
-                ats_url="https://job-boards.greenhouse.io/instakart/jobs/1")
+                ats_url="https://job-boards.greenhouse.io/instakart/jobs/1", company_stage="public")
     base.update(kw)
     return NearMissItem(**base)
 

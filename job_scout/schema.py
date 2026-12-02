@@ -11,6 +11,13 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+CompanyStage = Literal["seed", "series_a", "series_b", "series_c_plus", "late_stage",
+                       "private_established", "public", "unknown"]
+STAGE_HELP = ("Company stage from funding news or the company's site: seed, series_a, series_b, "
+              "series_c_plus, late_stage (large pre-IPO), private_established (profitable, PE-owned "
+              "or long-running private company), public; unknown only if you couldn't find out.")
+
+
 class Pick(_Strict):
     title: str
     company: str
@@ -28,6 +35,9 @@ class Pick(_Strict):
     why_fits: str = Field(description="One line naming the specific resume evidence it matches.")
     gaps: str = Field(description="Posting requirements the resume doesn't clearly show, or 'none significant'.")
     watch_out: str | None = Field(None, description="One line if borderline; required for unleveled/senior titles.")
+    company_stage: CompanyStage = Field(description=STAGE_HELP)
+    stage_evidence: str = Field(description="Short source for the stage, e.g. 'Series D, $300M (2025)' "
+                                "or 'NYSE: XYZ'.")
     linkedin_company_slug: str | None = Field(
         None, description="Slug from linkedin.com/company/<slug>/, only if confirmed via search."
     )
@@ -42,6 +52,7 @@ class AlsoSeen(_Strict):
     company: str
     score: int = Field(ge=0, le=100)
     reason_lower: str = Field(description="Main reason it scored lower, e.g. '4 days on-site Mountain View'.")
+    company_stage: CompanyStage = Field(description=STAGE_HELP)
     ats_url: str
 
 
@@ -53,6 +64,7 @@ class NearMissItem(_Strict):
     detail: str = Field(description="By how much, e.g. 'base tops at $199.5K, $500 under the floor' "
                         "or 'posted 24 days ago, 3 past the window'.")
     why_look: str = Field(description="One line on why it's still worth a look.")
+    company_stage: CompanyStage = Field(description=STAGE_HELP)
     ats_url: str
 
 

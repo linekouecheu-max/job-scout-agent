@@ -26,6 +26,9 @@ search:
   max_picks: 3
   min_pick_score: 0                # e.g. 80: only roles worth applying to become picks
   max_also_seen: 5
+  # Optional: only suggest roles at these company stages (seed, series_a, series_b,
+  # series_c_plus, late_stage, private_established, public). Leave out for any stage.
+  allowed_company_stages: [series_b, series_c_plus, late_stage, private_established, public]
   required_sources:
     - name: Greenhouse
       how: 'web_search with site:job-boards.greenhouse.io and site:boards.greenhouse.io'

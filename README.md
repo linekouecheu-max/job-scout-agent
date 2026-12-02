@@ -34,6 +34,7 @@ what's the posted base range) shouldn't be left to model judgment, so it's done 
 | Discover more roles across Greenhouse, Ashby, Lever, Workday, SmartRecruiters, TrueUp, LinkedIn, Indeed, Wellfound, Welcome to the Jungle... | Claude via the `web_search` server tool |
 | Read careers pages, company mission, LinkedIn slug | Claude via `web_fetch` |
 | **Live? First published? Base range?** | `verify_posting` → Greenhouse / Ashby / Lever / Workday / SmartRecruiters public APIs |
+| **Is the company at an allowed stage?** (e.g. no seed or Series A) | Claude looks up the funding stage and cites it; the validator rejects stages your profile doesn't allow, or an unknown stage |
 | **Is it on the company's own site?** | Validator: aggregator links (LinkedIn, Indeed, TrueUp, Built In...) are never accepted as proof a role is live |
 | Does the company level its PMs? | `list_company_pm_titles` → same APIs |
 | Score and write up each pick | Claude, against the rubric in your profile |

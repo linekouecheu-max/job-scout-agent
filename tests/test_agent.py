@@ -24,6 +24,7 @@ def pick(**kw):
         location_model="Remote-US", base_range="$230K–$280K", posted="2026-11-20",
         why_fits="Payments APIs.", gaps="none significant", ats_url="https://jobs.lever.co/acme/1",
         verification="ats_api", linkedin_company_slug="acme",
+        company_stage="public", stage_evidence="NYSE: ACME",
     )
     base.update(kw)
     return Pick(**base)
@@ -106,12 +107,24 @@ def test_aggregator_links_rejected_even_if_recorded(scout):
     assert "aggregator" in problems[0]
 
 
+def test_company_stage_filter(scout):
+    scout.p.search.allowed_company_stages = ["series_b", "series_c_plus", "late_stage",
+                                             "private_established", "public"]
+    seed = scout._pick_problems(pick(company_stage="series_a", stage_evidence="Series A, $12M (2025)"))
+    assert any("series a" in p and "Drop it" in p for p in seed)
+    unknown = scout._pick_problems(pick(company_stage="unknown", stage_evidence="not found"))
+    assert any("stage unknown" in p for p in unknown)
+    assert not any("stage" in p for p in scout._pick_problems(pick()))
+    assert "Company stage" in __import__("job_scout.prompts", fromlist=["x"]).build_system_prompt(scout.p)
+
+
 def test_stale_and_underpaid_rejected(scout):
     scout.verified[_key("https://jobs.lever.co/acme/3")] = PostingCheck(
         "https://jobs.lever.co/acme/3", "lever", "open", base_max=190_000, first_published="2026-10-01",
         within_freshness_window=False, passes_pay_floor=False)
     problems = scout.validate(Report(picks=[], also_seen=[AlsoSeen(
-        title="x", company="y", score=60, reason_lower="z", ats_url="https://jobs.lever.co/acme/3")],
+        title="x", company="y", score=60, reason_lower="z", ats_url="https://jobs.lever.co/acme/3",
+        company_stage="public")],
         summary=SUMMARY))
     assert len([p for p in problems if "acme/3" in p or "y — x" in p]) == 2
 
@@ -239,7 +252,7 @@ def test_quiet_when_empty_sends_and_records_nothing(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(deliver, "send_email", lambda *a: sent.append("email"))
     monkeypatch.setattr(deliver, "open_issue", lambda *a: sent.append("issue") or "url")
-    also = AlsoSeen(title="x", company="y", score=60, reason_lower="z", ats_url="u")
+    also = AlsoSeen(title="x", company="y", score=60, reason_lower="z", ats_url="u", company_stage="public")
     monkeypatch.setattr("job_scout.agent.Scout.run", _fake_run(Report(picks=[], also_seen=[also], summary=SUMMARY)))
     args = ["run", "--profile", str(PROFILE), "--ledger", str(tmp_path / "seen.json"), "--out", str(tmp_path),
             "--email", "--issue", "--date", "2026-12-01"]
